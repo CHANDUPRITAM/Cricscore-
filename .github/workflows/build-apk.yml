@@ -40,4 +40,6 @@ jobs:
         with:
           tag_name: v1.0.${{ github.run_number }}
           name: Cricscore v1.0.${{ github.run_number }}
-          files: Cricscore.apk
+          files: |
+            Cricscore.apk
+            debug.keystore
