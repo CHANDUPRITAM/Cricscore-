@@ -101,31 +101,44 @@ import com.example.data.local.CricscoreDatabase
 import com.example.data.local.PreferencesManager
 import com.example.data.repository.CricscoreRepository
 import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.firestore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 
 @Composable
 fun CloudMatchAutoRestorer() {
     val ctx = LocalContext.current
-    LaunchedEffect(Unit) {
-        try {
-            val uid = Firebase.auth.currentUser?.uid ?: return@LaunchedEffect
-            val snap = Firebase.firestore.collection("live_matches")
-                .whereEqualTo("adminId", uid)
-                .get()
-                .await()
-            val list = snap.documents.mapNotNull { it.data }
-            if (list.isNotEmpty()) {
-                withContext(Dispatchers.IO) {
-                    val db = CricscoreDatabase.getInstance(ctx.applicationContext)
-                    val repo = CricscoreRepository(db.cricscoreDao(), PreferencesManager(ctx.applicationContext))
-                    repo.hydrateMatchesFromCloud(list)
-                }
+    val scope = rememberCoroutineScope()
+    var syncedUid by remember { mutableStateOf<String?>(null) }
+
+    DisposableEffect(Unit) {
+        val listener = FirebaseAuth.AuthStateListener { auth ->
+            val uid = auth.currentUser?.uid ?: return@AuthStateListener
+            if (syncedUid == uid) return@AuthStateListener
+            syncedUid = uid
+            scope.launch {
+                try {
+                    val snap = Firebase.firestore.collection("live_matches")
+                        .whereEqualTo("adminId", uid)
+                        .get()
+                        .await()
+                    val list = snap.documents.mapNotNull { it.data }
+                    if (list.isNotEmpty()) {
+                        withContext(Dispatchers.IO) {
+                            val db = CricscoreDatabase.getInstance(ctx.applicationContext)
+                            val repo = CricscoreRepository(db.cricscoreDao(), PreferencesManager(ctx.applicationContext))
+                            repo.hydrateMatchesFromCloud(list)
+                        }
+                    }
+                } catch (_: Throwable) {}
             }
-        } catch (_: Throwable) {}
+        }
+        Firebase.auth.addAuthStateListener(listener)
+        onDispose { Firebase.auth.removeAuthStateListener(listener) }
     }
 }
 EOF
