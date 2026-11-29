@@ -23,18 +23,21 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Build Debug APK
+      - name: Prepare & Build APK
         env:
           RUN_NUM: ${{ github.run_number }}
         run: |
-          chmod +x ci_build.sh
-          ./ci_build.sh
+          if [ -f ci_build.sh ]; then chmod +x ci_build.sh && ./ci_build.sh; fi
+          if [ ! -f app/build/outputs/apk/debug/app-debug.apk ]; then
+            sed -i "s/versionName = \".*\"/versionName = \"v1.0.$RUN_NUM\"/" app/build.gradle.kts
+            sed -i "s/versionCode = [0-9]*/versionCode = $RUN_NUM/" app/build.gradle.kts
+            gradle assembleDebug
+          fi
+          cp app/build/outputs/apk/debug/app-debug.apk Cricscore.apk
 
       - name: Create Release with APK
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.${{ github.run_number }}
           name: Cricscore v1.0.${{ github.run_number }}
-          files: |
-            *.apk
-            app/build/outputs/apk/debug/*.apk
+          files: Cricscore.apk
