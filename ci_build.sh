@@ -5,28 +5,24 @@ if [ ! -f debug.keystore ]; then
   keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
 fi
 
-if [ ! -f app/google-services.json ]; then
-  cat << 'EOF' > app/google-services.json
-{
-  "project_info": { "project_number": "100000000000", "project_id": "cricscore-demo", "storage_bucket": "://appspot.com" },
-  "client": [{
-    "client_info": { "mobilesdk_app_id": "1:100000000000:android:0000000000000000", "android_client_info": { "package_name": "com.aistudio.cricscore.krmxvp" } },
-    "oauth_client": [],
-    "api_key": [{ "current_key": "AIzaSyDummyKeyForCleanCompilation12345" }],
-    "services": { "appinvite_service": { "other_platform_oauth_client": [] } }
-  }],
-  "configuration_version": "1"
-}
-EOF
-fi
-
 mkdir -p app/src/main/res/values
 cat << 'EOF' > app/src/main/res/values/ci_strings.xml
 <?xml version="1.0" encoding="utf-8"?>
-<resources><string name="default_web_client_id">YOUR_WEB_CLIENT_ID</string></resources>
+<resources><string name="default_web_client_id">placeholder_client_id</string></resources>
 EOF
 
-# Replace broken CirclePhotoCropDialog.kt with a 100% working clean version
+# 1. Add Start.io SDK & Your App ID (210732074)
+grep -q "com.startapp:inapp-sdk" app/build.gradle.kts || sed -i 's/dependencies {/dependencies {\n    implementation("com.startapp:inapp-sdk:5.1.0")/' app/build.gradle.kts
+
+python3 -c '
+p = "app/src/main/AndroidManifest.xml"
+s = open(p).read()
+if "com.startapp.sdk.APPLICATION_ID" not in s:
+    s = s.replace("</application>", "        <meta-data android:name=\"com.startapp.sdk.APPLICATION_ID\" android:value=\"210732074\" />\n    </application>", 1)
+    open(p, "w").write(s)
+'
+
+# 2. Keep the 100% Working Interactive CirclePhotoCropDialog.kt
 cat << 'EOF' > app/src/main/java/com/example/ui/components/CirclePhotoCropDialog.kt
 package com.example.ui.components
 
@@ -219,7 +215,7 @@ private fun cropAndCompressBitmapToBase64(
             val resized = Bitmap.createScaledBitmap(cropped, dim, dim, true)
             var q = 80
             while (q >= 20) {
-                val out = ByteArrayOutputStream()
+                val out = java.io.ByteArrayOutputStream()
                 resized.compress(Bitmap.CompressFormat.JPEG, q, out)
                 bytes = out.toByteArray()
                 if (bytes.size <= 15000) break
@@ -233,3 +229,6 @@ private fun cropAndCompressBitmapToBase64(
 }
 EOF
 
+# 3. Start.io Ads (Banner + Match Start + 2nd Innings) & Firestore Update Checker
+cat << 'EOF' > app/src/main/java/com/example/StartIoAndUpdateHelper.kt
+package com.example
