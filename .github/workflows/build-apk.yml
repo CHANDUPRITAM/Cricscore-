@@ -20,6 +20,10 @@ jobs:
           java-version: '21'
           distribution: 'temurin'
 
+      - name: Show Permanent SHA-1
+        run: |
+          keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep "SHA1:"
+
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
@@ -40,6 +44,5 @@ jobs:
         with:
           tag_name: v1.0.${{ github.run_number }}
           name: Cricscore v1.0.${{ github.run_number }}
-          files: |
-            Cricscore.apk
-            debug.keystore
+          files: Cricscore.apk
+          
