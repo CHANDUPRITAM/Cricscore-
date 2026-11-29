@@ -1,16 +1,10 @@
 #!/bin/bash
 set -e
 
-# 1. Fixed Permanent Keystore
 if [ ! -f debug.keystore ]; then
   keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 36500 -dname "CN=Cricscore,OU=Mobile,O=ChanduPritam,L=Patna,ST=Bihar,C=IN" -startdate "2026/01/01 00:00:00"
 fi
 
-echo "=== YOUR PERMANENT SHA-1 FOR FIREBASE ==="
-keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep "SHA1:"
-echo "========================================="
-
-# 2. Extract Real Web Client ID from app/google-services.json so Google Sign-In works!
 mkdir -p app/src/main/res/values
 python3 -c '
 import json
@@ -27,7 +21,6 @@ except Exception:
 open("app/src/main/res/values/ci_strings.xml", "w").write(f"<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources><string name=\"default_web_client_id\">{cid}</string></resources>\n")
 '
 
-# 3. Add Start.io SDK & Your App ID (210732074)
 grep -q "com.startapp:inapp-sdk" app/build.gradle.kts || sed -i 's/dependencies {/dependencies {\n    implementation("com.startapp:inapp-sdk:5.1.0")/' app/build.gradle.kts
 
 python3 -c '
@@ -38,7 +31,6 @@ if "com.startapp.sdk.APPLICATION_ID" not in s:
     open(p, "w").write(s)
 '
 
-# 4. Auto-Restore Live Matches from Firestore into Matches List (using observeAllMatches().first())
 python3 -c '
 p = "app/src/main/java/com/example/data/repository/CricscoreRepository.kt"
 s = open(p).read()
@@ -56,8 +48,7 @@ if "hydrateMatchesFromCloud" not in s:
             val summary = (d["summary"] as? String)?.trim().orEmpty()
             val already = existing.any {
                 it.hostTeam.equals(host, ignoreCase = true) &&
-                it.visitorTeam.equals(visitor, ignoreCase = true) &&
-                it.summary == summary
+                it.visitorTeam.equals(visitor, ignoreCase = true)
             }
             if (already) continue
             val overs = (d["totalOvers"] as? Number)?.toInt() ?: 10
@@ -101,7 +92,6 @@ if "hydrateMatchesFromCloud" not in s:
         open(p, "w").write(s)
 '
 
-# 5. Trigger Cloud Match Restore automatically on App Open / Login
 cat << 'EOF' > app/src/main/java/com/example/CloudMatchSyncer.kt
 package com.example
 
