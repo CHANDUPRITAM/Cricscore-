@@ -10,188 +10,137 @@ python3 -c '
 import json
 cid = "placeholder_client_id"
 try:
-    data = json.load(open("app/google-services.json"))
-    for c in data.get("client", []):
+    for c in json.load(open("app/google-services.json")).get("client", []):
         for o in c.get("oauth_client", []):
-            if o.get("client_type") == 3 and o.get("client_id"):
-                cid = o["client_id"]
-                break
-except Exception:
-    pass
-open("app/src/main/res/values/ci_strings.xml", "w").write(f"<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources><string name=\"default_web_client_id\">{cid}</string></resources>\n")
+            if o.get("client_type") == 3 and o.get("client_id"): cid = o["client_id"]
+except Exception: pass
+open("app/src/main/res/values/ci_strings.xml", "w").write(f"<resources><string name=\"default_web_client_id\">{cid}</string></resources>")
 '
 
 grep -q "com.startapp:inapp-sdk" app/build.gradle.kts || sed -i 's/dependencies {/dependencies {\n    implementation("com.startapp:inapp-sdk:5.1.0")/' app/build.gradle.kts
-
-python3 -c '
-p = "app/src/main/AndroidManifest.xml"
-s = open(p).read()
-if "com.startapp.sdk.APPLICATION_ID" not in s:
-    s = s.replace("</application>", "        <meta-data android:name=\"com.startapp.sdk.APPLICATION_ID\" android:value=\"210732074\" />\n    </application>", 1)
-    open(p, "w").write(s)
-'
+grep -q "com.startapp.sdk.APPLICATION_ID" app/src/main/AndroidManifest.xml || sed -i 's|</application>|        <meta-data android:name="com.startapp.sdk.APPLICATION_ID" android:value="210732074" />\n    </application>|' app/src/main/AndroidManifest.xml
 
 mkdir -p app/src/main/java/com/example/ui/components
 cat << 'EOF' > app/src/main/java/com/example/ui/components/CirclePhotoCropDialog.kt
 package com.example.ui.components
-
-import android.content.Context
-import android.graphics.*
-import android.net.Uri
-import android.os.Build
-import android.util.Base64
-import androidx.compose.foundation.*
-import androidx.compose.foundation.gestures.detectTransformGestures
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
-import androidx.compose.ui.*
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.*
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.*
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import kotlinx.coroutines.*
-import java.io.ByteArrayOutputStream
+import android.content.Context; import android.graphics.*; import android.net.Uri; import android.os.Build; import android.util.Base64
+import androidx.compose.foundation.*; import androidx.compose.foundation.gestures.detectTransformGestures; import androidx.compose.foundation.layout.*; import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.*; import androidx.compose.runtime.*; import androidx.compose.ui.*; import androidx.compose.ui.draw.clip; import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.*; import androidx.compose.ui.graphics.drawscope.Stroke; import androidx.compose.ui.input.pointer.pointerInput; import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.*; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.unit.dp; import androidx.compose.ui.window.Dialog
+import kotlinx.coroutines.*; import java.io.ByteArrayOutputStream
 
 @Composable
-fun CirclePhotoCropDialog(
-    imageUri: Uri,
-    title: String = "Crop Photo",
-    onDismiss: () -> Unit,
-    onCropped: (String) -> Unit
-) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var bitmap by remember(imageUri) { mutableStateOf<Bitmap?>(null) }
-    var loadFailed by remember(imageUri) { mutableStateOf(false) }
-    var isProcessing by remember { mutableStateOf(false) }
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
-    val boxDp = 240.dp
-    val boxPx = with(LocalDensity.current) { boxDp.toPx() }
-
+fun CirclePhotoCropDialog(imageUri: Uri, title: String = "Crop Photo", onDismiss: () -> Unit, onCropped: (String) -> Unit) {
+    val ctx = LocalContext.current; val scope = rememberCoroutineScope()
+    var bmp by remember(imageUri) { mutableStateOf<Bitmap?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var sc by remember { mutableFloatStateOf(1f) }
+    var off by remember { mutableStateOf(Offset.Zero) }
+    val boxPx = with(LocalDensity.current) { 240.dp.toPx() }
     LaunchedEffect(imageUri) {
-        val loaded = withContext(Dispatchers.IO) { loadPreviewBitmap(context, imageUri) }
-        if (loaded != null) bitmap = loaded else loadFailed = true
+        bmp = withContext(Dispatchers.IO) {
+            try {
+                if (Build.VERSION.SDK_INT >= 28) ImageDecoder.decodeBitmap(ImageDecoder.createSource(ctx.contentResolver, imageUri)) { d, i, _ ->
+                    d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    val m = maxOf(i.size.width, i.size.height); if (m > 720) d.setTargetSize((i.size.width * 720f / m).toInt(), (i.size.height * 720f / m).toInt())
+                } else ctx.contentResolver.openInputStream(imageUri)?.use { BitmapFactory.decodeStream(it) }
+            } catch (_: Throwable) { null }
+        }
     }
-
-    Dialog(onDismissRequest = { if (!isProcessing) onDismiss() }) {
-        Surface(shape = MaterialTheme.shapes.extraLarge, tonalElevation = 6.dp) {
+    Dialog(onDismissRequest = { if (!busy) onDismiss() }) {
+        Surface(shape = MaterialTheme.shapes.extraLarge) {
             Column(Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(14.dp))
-                Box(
-                    modifier = Modifier.size(boxDp).clip(CircleShape).background(Color.Black.copy(alpha = 0.85f))
-                        .pointerInput(Unit) {
-                            detectTransformGestures { _, pan, zoom, _ ->
-                                scale = (scale * zoom).coerceIn(1f, 4f)
-                                val maxOff = (boxPx * (scale - 1f)) / 2f
-                                offset = Offset((offset.x + pan.x).coerceIn(-maxOff, maxOff), (offset.y + pan.y).coerceIn(-maxOff, maxOff))
-                            }
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    val bmp = bitmap
-                    if (bmp != null) {
-                        Image(
-                            bitmap = bmp.asImageBitmap(),
-                            contentDescription = "Crop",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize().graphicsLayer(scaleX = scale, scaleY = scale, translationX = offset.x, translationY = offset.y)
-                        )
-                    } else if (loadFailed) {
-                        Text("Unable to load photo", color = Color.White, style = MaterialTheme.typography.bodySmall)
-                    } else {
-                        CircularProgressIndicator()
+                Text(title, fontWeight = FontWeight.Bold); Spacer(Modifier.height(12.dp))
+                Box(Modifier.size(240.dp).clip(CircleShape).background(Color.Black).pointerInput(Unit) {
+                    detectTransformGestures { _, pan, zoom, _ ->
+                        sc = (sc * zoom).coerceIn(1f, 4f); val mx = (boxPx * (sc - 1f)) / 2f
+                        off = Offset((off.x + pan.x).coerceIn(-mx, mx), (off.y + pan.y).coerceIn(-mx, mx))
                     }
-                    Canvas(Modifier.fillMaxSize()) { drawCircle(Color.White.copy(alpha = 0.85f), style = Stroke(2.dp.toPx())) }
+                }, contentAlignment = Alignment.Center) {
+                    bmp?.let { Image(it.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().graphicsLayer(sc, sc, translationX = off.x, translationY = off.y)) } ?: CircularProgressIndicator()
+                    Canvas(Modifier.fillMaxSize()) { drawCircle(Color.White, style = Stroke(2.dp.toPx())) }
                 }
-                Spacer(Modifier.height(10.dp))
-                Slider(value = scale, onValueChange = {
-                    scale = it
-                    val maxOff = (boxPx * (scale - 1f)) / 2f
-                    offset = Offset(offset.x.coerceIn(-maxOff, maxOff), offset.y.coerceIn(-maxOff, maxOff))
-                }, valueRange = 1f..4f)
+                Slider(value = sc, onValueChange = { sc = it }, valueRange = 1f..4f)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = onDismiss, enabled = !isProcessing) { Text("Cancel") }
-                    Spacer(Modifier.width(8.dp))
-                    Button(enabled = bitmap != null && !isProcessing, onClick = {
-                        val bmp = bitmap ?: return@Button
-                        isProcessing = true
+                    TextButton(onClick = onDismiss) { Text("Cancel") }
+                    Button(enabled = bmp != null && !busy, onClick = {
+                        val b = bmp ?: return@Button; busy = true
                         scope.launch {
-                            val res = withContext(Dispatchers.Default) { cropAndCompress(bmp, scale, offset.x, offset.y, boxPx) }
-                            isProcessing = false
-                            if (res != null) onCropped(res) else onDismiss()
+                            val res = withContext(Dispatchers.Default) {
+                                try {
+                                    val base = minOf(b.width, b.height).toFloat(); val side = (base / sc).toInt().coerceIn(1, minOf(b.width, b.height))
+                                    val r = base / boxPx; val l = ((b.width / 2f) - (off.x * r) - side / 2f).toInt().coerceIn(0, (b.width - side).coerceAtLeast(0))
+                                    val t = ((b.height / 2f) - (off.y * r) - side / 2f).toInt().coerceIn(0, (b.height - side).coerceAtLeast(0))
+                                    val rz = Bitmap.createScaledBitmap(Bitmap.createBitmap(b, l, t, side, side), 128, 128, true)
+                                    val out = ByteArrayOutputStream(); rz.compress(Bitmap.CompressFormat.JPEG, 70, out)
+                                    "data:image/jpeg;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                                } catch (_: Throwable) { null }
+                            }
+                            busy = false; if (res != null) onCropped(res) else onDismiss()
                         }
-                    }) { Text(if (isProcessing) "Saving..." else "Crop & Save") }
+                    }) { Text(if (busy) "Saving..." else "Crop & Save") }
                 }
             }
         }
     }
 }
-
-private fun loadPreviewBitmap(context: Context, uri: Uri): Bitmap? = try {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-        ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { d, i, _ ->
-            d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-            val m = maxOf(i.size.width, i.size.height)
-            if (m > 720) { val s = 720f / m; d.setTargetSize((i.size.width * s).toInt().coerceAtLeast(1), (i.size.height * s).toInt().coerceAtLeast(1)) }
-        }
-    } else { context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) } }
-} catch (_: Throwable) { null }
-
-private fun cropAndCompress(bmp: Bitmap, scale: Float, ox: Float, oy: Float, vp: Float): String? = try {
-    val base = minOf(bmp.width, bmp.height).toFloat()
-    val side = (base / scale.coerceAtLeast(1f)).toInt().coerceIn(1, minOf(bmp.width, bmp.height))
-    val r = base / vp.coerceAtLeast(1f)
-    val l = ((bmp.width / 2f) - (ox * r) - side / 2f).toInt().coerceIn(0, (bmp.width - side).coerceAtLeast(0))
-    val t = ((bmp.height / 2f) - (oy * r) - side / 2f).toInt().coerceIn(0, (bmp.height - side).coerceAtLeast(0))
-    val cropped = Bitmap.createBitmap(bmp, l, t, side, side)
-    var dim = 160; var bytes = ByteArray(0)
-    while (dim >= 96) {
-        val rz = Bitmap.createScaledBitmap(cropped, dim, dim, true)
-        var q = 80
-        while (q >= 20) {
-            val out = ByteArrayOutputStream(); rz.compress(Bitmap.CompressFormat.JPEG, q, out); bytes = out.toByteArray()
-            if (bytes.size <= 15000) break
-            q -= 15
-        }
-        if (bytes.size <= 15000) break
-        dim -= 32
-    }
-    "data:image/jpeg;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
-} catch (_: Throwable) { null }
 EOF
 
 python3 -c '
 p = "app/src/main/java/com/example/data/repository/CricscoreRepository.kt"
 s = open(p).read()
-if "kotlinx.coroutines.flow.first" not in s:
-    s = s.replace("import kotlinx.coroutines.flow.Flow", "import kotlinx.coroutines.flow.Flow\nimport kotlinx.coroutines.flow.first", 1)
+if "flow.first" not in s: s = s.replace("import kotlinx.coroutines.flow.Flow", "import kotlinx.coroutines.flow.Flow\nimport kotlinx.coroutines.flow.first", 1)
 if "hydrateMatchesFromCloud" not in s:
     fn = """
     suspend fun hydrateMatchesFromCloud(docs: List<Map<String, Any>>) {
-        if (docs.isEmpty()) return
-        val existing = dao.observeAllMatches().first()
+        val ex = dao.observeAllMatches().first()
         for (d in docs) {
-            val host = (d["hostTeam"] as? String)?.trim().orEmpty()
-            val visitor = (d["visitorTeam"] as? String)?.trim().orEmpty()
-            if (host.isEmpty() || visitor.isEmpty()) continue
-            val summary = (d["resultSummary"] as? String)?.trim() ?: (d["chaseSummary"] as? String)?.trim() ?: (d["summary"] as? String)?.trim() ?: ""
-            if (existing.any { it.hostTeam.equals(host, true) && it.visitorTeam.equals(visitor, true) }) continue
-            val statusStr = (d["matchStatus"] as? String)?.uppercase().orEmpty()
-            val completed = (d["isCompleted"] as? Boolean) ?: (statusStr == "COMPLETED" || statusStr == "FINISHED")
-            val newId = dao.insertMatch(MatchEntity(
-                hostTeam = host, visitorTeam = visitor,
-                tossWinner = (d["tossWinner"] as? String)?.ifBlank { host } ?: host,
-                tossDecision = (d["tossDecision"] as? String)?.ifBlank { "BAT" } ?: "BAT",
-                totalOvers = (d["totalOvers"] as? Number)?.toInt() ?: 10,
-                playersPerTeam = (d["playersPerTeam"] as? Number)?.toInt() ?: 11,
-                wideReball = true, wideRuns = 1, noBallReball = true, noBallRuns = 1, lastManStands = false
+            val h = (d["hostTeam"] as? String)?.trim().orEmpty(); val v = (d["visitorTeam"] as? String)?.trim().orEmpty()
+            if (h.isEmpty() || v.isEmpty() || ex.any { it.hostTeam.equals(h, true) && it.visitorTeam.equals(v, true) }) continue
+            val sum = (d["resultSummary"] as? String) ?: (d["chaseSummary"] as? String) ?: ""
+            val st = (d["matchStatus"] as? String)?.uppercase().orEmpty()
+            val id = dao.insertMatch(MatchEntity(hostTeam = h, visitorTeam = v, tossWinner = (d["tossWinner"] as? String)?.ifBlank { h } ?: h, tossDecision = (d["tossDecision"] as? String)?.ifBlank { "BAT" } ?: "BAT", totalOvers = (d["totalOvers"] as? Number)?.toInt() ?: 10, playersPerTeam = (d["playersPerTeam"] as? Number)?.toInt() ?: 11, wideReball = true, wideRuns = 1, noBallReball = true, noBallRuns = 1, lastManStands = false))
+            dao.updateMatchStatus(id, (d["isCompleted"] as? Boolean) ?: (st == "COMPLETED" || st == "FINISHED"), sum)
+            dao.insertEvent(BallEventEntity(matchId = id, inningsNumber = 1, sequence = 1, eventType = EventType.START_INNINGS.name, strikerName = "Batter 1", nonStrikerName = "Batter 2", bowlerName = "Bowler 1"))
+        }
+    }
+"""
+    s = s[:s.rfind("}")] + fn + "\n}\n"
+    open(p, "w").write(s)
+'
+
+cat << 'EOF' > app/src/main/java/com/example/CloudMatchSyncer.kt
+package com.example
+import androidx.compose.runtime.*; import androidx.compose.ui.platform.LocalContext
+import com.example.data.local.*; import com.example.data.repository.CricscoreRepository
+import com.google.firebase.Firebase; import com.google.firebase.auth.*; import com.google.firebase.firestore.firestore
+import kotlinx.coroutines.*; import kotlinx.coroutines.tasks.await
+
+@Composable
+fun CloudMatchAutoRestorer() {
+    val ctx = LocalContext.current; val scope = rememberCoroutineScope(); var done by remember { mutableStateOf<String?>(null) }
+    DisposableEffect(Unit) {
+        val l = FirebaseAuth.AuthStateListener { a ->
+            val u = a.currentUser?.uid ?: return@AuthStateListener; if (done == u) return@AuthStateListener; done = u
+            scope.launch {
+                try {
+                    val c = Firebase.firestore.collection("live_matches")
+                    val all = (c.whereEqualTo("adminId", u).get().await().documents + c.whereEqualTo("adminId", "").get().await().documents).distinctBy { it.id }.mapNotNull { it.data }
+                    if (all.isNotEmpty()) withContext(Dispatchers.IO) { val db = CricscoreDatabase.getInstance(ctx.applicationContext); CricscoreRepository(db.cricscoreDao(), PreferencesManager(ctx.applicationContext)).hydrateMatchesFromCloud(all) }
+                } catch (_: Throwable) {}
+            }
+        }
+        Firebase.auth.addAuthStateListener(l); onDispose { Firebase.auth.removeAuthStateListener(l) }
+    }
+}
+EOF
+
+python3 -c '
+p = "app/src/main/java/com/example/MainActivity.kt"
+s = open(p).read()
+if "CloudMatchAutoRestorer" not in s: open(p, "w").write(s.replace("val auth = Firebase.auth", "com.example.CloudMatchAutoRestorer()\n    val auth = Firebase.auth", 1))
+'
+
+sed -i "s/versionName = \".*\"/versionName = \"v1.0.$RUN_NUM\"/" app/build.gradle.kts
+sed -i "s/versionCode = [0-9]*/versionCode = $RUN_NUM/" app/build.gradle.kts
