@@ -13,26 +13,26 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
-      - uses: actions/setup-java@v4
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
         with:
           java-version: '21'
           distribution: 'temurin'
 
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '9.3.1'
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
 
-      - name: Run Build Script
+      - name: Build Debug APK
         env:
           RUN_NUM: ${{ github.run_number }}
-        run: bash ci_build.sh
+        run: |
+          chmod +x ci_build.sh
+          ./ci_build.sh
 
-      - uses: softprops/action-gh-release@v2
+      - name: Create Release with APK
+        uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.${{ github.run_number }}
           name: Cricscore v1.0.${{ github.run_number }}
           files: Cricscore.apk
-    
