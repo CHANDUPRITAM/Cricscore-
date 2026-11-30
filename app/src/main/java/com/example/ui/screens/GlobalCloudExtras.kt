@@ -155,15 +155,15 @@ fun AllAdminSavedPlayersBanner() {
 
                 (d.get("battingCardLines") as? List<*>)?.forEach { line ->
                     val s = line as? String ?: return@forEach
-                    val parts = s.split("|")
-                    val st = if (parts.size >= 6) "Bat: ${parts[1]}(${parts[2]}b) • 4s:${parts[3]} 6s:${parts[4]} • SR:${parts[5]}" else s.substringAfter(":", "").trim().ifBlank { "Played in $h vs $v" }
-                    addPlayer(parts[0], "$h ($adm)", st)
+                    val p = s.split("|")
+                    val st = if (p.size >= 6) "Bat: ${p.getOrElse(1){"0"}}(${p.getOrElse(2){"0"}}b) • 4s:${p.getOrElse(3){"0"}} 6s:${p.getOrElse(4){"0"}} • SR:${p.getOrElse(5){"0"}}" else s.substringAfter(":", "").trim().ifBlank { "Played in $h vs $v" }
+                    addPlayer(p.getOrElse(0) { "" }, "$h ($adm)", st)
                 }
                 (d.get("bowlingCardLines") as? List<*>)?.forEach { line ->
                     val s = line as? String ?: return@forEach
-                    val parts = s.split("|")
-                    val st = if (parts.size >= 6) "Bowl: ${parts[1]}ov • M:${parts[2]} • R:${parts[3]} • W:${parts[4]} • ER:${parts[5]}" else s.substringAfter(":", "").trim().ifBlank { "Bowled in $h vs $v" }
-                    addPlayer(parts[0], "$v ($adm)", st)
+                    val p = s.split("|")
+                    val st = if (p.size >= 6) "Bowl: ${p.getOrElse(1){"0"}}ov • M:${p.getOrElse(2){"0"}} • R:${p.getOrElse(3){"0"}} • W:${p.getOrElse(4){"0"}} • ER:${p.getOrElse(5){"0"}}" else s.substringAfter(":", "").trim().ifBlank { "Bowled in $h vs $v" }
+                    addPlayer(p.getOrElse(0) { "" }, "$v ($adm)", st)
                 }
             }
 
@@ -194,5 +194,3 @@ fun AllAdminSavedPlayersBanner() {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("All App Players & Career (${players.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 OutlinedTextField(
-                    value = q,
-                    onValueChange = { q = it },
