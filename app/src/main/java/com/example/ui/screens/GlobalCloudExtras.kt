@@ -136,7 +136,7 @@ fun AllAdminSavedPlayersBanner() {
             val db = targetDb()
 
             fun addPlayer(rawName: String?, team: String, info: String = "Saved Player") {
-                val nm = rawName?.trim().orEmpty()
+                val nm = rawName?.substringBefore("|")?.substringBefore(":")?.substringBefore("(")?.replace("*", "")?.trim().orEmpty()
                 if (nm.isBlank() || nm.equals("Batter", true) || nm.equals("Batter 2", true) || nm.equals("Bowler", true)) return
                 val k = nm.lowercase()
                 val old = map[k]
@@ -155,15 +155,15 @@ fun AllAdminSavedPlayersBanner() {
 
                 (d.get("battingCardLines") as? List<*>)?.forEach { line ->
                     val s = line as? String ?: return@forEach
-                    val nm = s.substringBefore(":").substringBefore("(").trim()
-                    val st = s.substringAfter(":", "").trim().ifBlank { "Played in $h vs $v" }
-                    addPlayer(nm, "$h ($adm)", st)
+                    val parts = s.split("|")
+                    val st = if (parts.size >= 6) "Bat: ${parts[1]}(${parts[2]}b) • 4s:${parts[3]} 6s:${parts[4]} • SR:${parts[5]}" else s.substringAfter(":", "").trim().ifBlank { "Played in $h vs $v" }
+                    addPlayer(parts[0], "$h ($adm)", st)
                 }
                 (d.get("bowlingCardLines") as? List<*>)?.forEach { line ->
                     val s = line as? String ?: return@forEach
-                    val nm = s.substringBefore(":").substringBefore("(").trim()
-                    val st = s.substringAfter(":", "").trim().ifBlank { "Bowled in $h vs $v" }
-                    addPlayer(nm, "$v ($adm)", st)
+                    val parts = s.split("|")
+                    val st = if (parts.size >= 6) "Bowl: ${parts[1]}ov • M:${parts[2]} • R:${parts[3]} • W:${parts[4]} • ER:${parts[5]}" else s.substringAfter(":", "").trim().ifBlank { "Bowled in $h vs $v" }
+                    addPlayer(parts[0], "$v ($adm)", st)
                 }
             }
 
@@ -177,15 +177,6 @@ fun AllAdminSavedPlayersBanner() {
                         addPlayer(pn, "$tn ($uName)")
                     }
                 }
-                try {
-                    for (tDoc in db.collection("users").document(u.id).collection("teams").limit(50).get().await().documents) {
-                        val tn = tDoc.getString("name") ?: "Team"
-                        (tDoc.get("players") as? List<*>)?.forEach { pl ->
-                            val pn = (pl as? Map<*, *>)?.get("name") as? String ?: (pl as? String) ?: ""
-                            addPlayer(pn, "$tn ($uName)")
-                        }
-                    }
-                } catch (_: Throwable) {}
             }
 
             players = map.values.toList()
@@ -201,3 +192,7 @@ fun AllAdminSavedPlayersBanner() {
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
         ) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("All App Players & Career (${players.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                OutlinedTextField(
+                    value = q,
+                    onValueChange = { q = it },
