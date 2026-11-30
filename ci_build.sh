@@ -15,7 +15,6 @@ python3 -c '
 import re
 p = "app/src/main/java/com/example/ui/screens/LiveSpectatorScreen.kt"
 s = open(p).read()
-# Remove any broken/partial Completed Tab injection between Live Match Tab and Box(
 pattern = r"Tab\(\s*selected\s*=\s*selectedTopTab\s*==\s*1,.*?Box\("
 replacement = """Tab(
                 selected = selectedTopTab == 1,
@@ -36,10 +35,11 @@ replacement = """Tab(
 s = re.sub(pattern, replacement, s, count=1, flags=re.DOTALL)
 s = s.replace("selectedTopTab == 1", "selectedTopTab == 2")
 s = s.replace("onClick = { selectedTopTab = 1 }", "onClick = { selectedTopTab = 2 }")
-# Fix the Completed tab back to 1
 s = s.replace("selected = selectedTopTab == 2,\n                onClick = { selectedTopTab = 2 },\n                text = { Text(\"Completed\"", "selected = selectedTopTab == 1,\n                onClick = { selectedTopTab = 1 },\n                text = { Text(\"Completed\"")
 if "CompletedCloudMatchesTab" not in s:
-    s = s.replace("if (selectedTopTab == 0) {", "if (selectedTopTab == 1) { CompletedCloudMatchesTab(onOpenMatch = { viewModel.watchMatchByCode(it) }) } else if (selectedTopTab == 0) {", 1)
+    s = s.replace("if (selectedTopTab == 0) {", "if (selectedTopTab == 1) { CompletedCloudMatchesTab(onOpenMatch = { viewModel.watchMatchByCode(it); selectedTopTab = 0 }) } else if (selectedTopTab == 0) {", 1)
+else:
+    s = s.replace("viewModel.watchMatchByCode(it)", "viewModel.watchMatchByCode(it); selectedTopTab = 0")
 open(p, "w").write(s)
 
 p2 = "app/src/main/java/com/example/ui/screens/SpectatorPlayerCareerSheet.kt"
