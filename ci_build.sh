@@ -12,17 +12,40 @@ grep -q "com.startapp:inapp-sdk" app/build.gradle.kts || sed -i 's/dependencies 
 grep -q "com.startapp.sdk.APPLICATION_ID" app/src/main/AndroidManifest.xml || sed -i 's|</application>|        <meta-data android:name="com.startapp.sdk.APPLICATION_ID" android:value="210732074" />\n    </application>|' app/src/main/AndroidManifest.xml
 
 python3 -c '
+import re
 p = "app/src/main/java/com/example/ui/screens/LiveSpectatorScreen.kt"
 s = open(p).read()
+# Remove any broken/partial Completed Tab injection between Live Match Tab and Box(
+pattern = r"Tab\(\s*selected\s*=\s*selectedTopTab\s*==\s*1,.*?Box\("
+replacement = """Tab(
+                selected = selectedTopTab == 1,
+                onClick = { selectedTopTab = 1 },
+                text = { Text("Completed", maxLines = 1, fontWeight = if (selectedTopTab == 1) FontWeight.Bold else FontWeight.Medium) }
+            )
+            Tab(
+                selected = selectedTopTab == 2,
+                onClick = { selectedTopTab = 2 },
+                text = {
+                    val countLabel = if (allSearchablePlayers.isNotEmpty()) " (${allSearchablePlayers.size})" else ""
+                    Text("Players Career$countLabel", maxLines = 1, fontWeight = if (selectedTopTab == 2) FontWeight.Bold else FontWeight.Medium)
+                }
+            )
+        }
+
+        Box("""
+s = re.sub(pattern, replacement, s, count=1, flags=re.DOTALL)
+s = s.replace("selectedTopTab == 1", "selectedTopTab == 2")
+s = s.replace("onClick = { selectedTopTab = 1 }", "onClick = { selectedTopTab = 2 }")
+# Fix the Completed tab back to 1
+s = s.replace("selected = selectedTopTab == 2,\n                onClick = { selectedTopTab = 2 },\n                text = { Text(\"Completed\"", "selected = selectedTopTab == 1,\n                onClick = { selectedTopTab = 1 },\n                text = { Text(\"Completed\"")
 if "CompletedCloudMatchesTab" not in s:
-    s = s.replace("selectedTopTab == 1", "selectedTopTab == 2").replace("selectedTopTab = 1", "selectedTopTab = 2")
-    s = s.replace("text = \"Players Career$countLabel\"", "text = \"Completed\", maxLines = 1, fontWeight = if (selectedTopTab == 1) FontWeight.Bold else FontWeight.Medium) }\n            Tab(selected = selectedTopTab == 2, onClick = { selectedTopTab = 2 }, text = { Text(text = \"Players Career$countLabel\"")
-    s = s.replace("if (selectedTopTab == 0) {", "if (selectedTopTab == 1) { CompletedCloudMatchesTab(onOpenMatch = { viewModel.watchMatchByCode(it) }) } else if (selectedTopTab == 0) {")
-    open(p, "w").write(s)
+    s = s.replace("if (selectedTopTab == 0) {", "if (selectedTopTab == 1) { CompletedCloudMatchesTab(onOpenMatch = { viewModel.watchMatchByCode(it) }) } else if (selectedTopTab == 0) {", 1)
+open(p, "w").write(s)
+
 p2 = "app/src/main/java/com/example/ui/screens/SpectatorPlayerCareerSheet.kt"
 s2 = open(p2).read()
-if "AllAdminSavedPlayersBanner" not in s2 and "LazyColumn(" in s2:
-    s2 = s2.replace("LazyColumn(", "LazyColumn(\n        content = {\n            item(key = \"all_admin_pl\") { AllAdminSavedPlayersBanner() }\n        }\n    )\n    if (false) LazyColumn(", 1)
+if "AllAdminSavedPlayersBanner" not in s2:
+    s2 = s2.replace("items(", "item(key = \"global_admin_players\") { AllAdminSavedPlayersBanner() }\n        items(", 1)
     open(p2, "w").write(s2)
 '
 
