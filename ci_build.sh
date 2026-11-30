@@ -20,6 +20,7 @@ open("app/src/main/res/values/ci_strings.xml", "w").write(f"<resources><string n
 grep -q "com.startapp:inapp-sdk" app/build.gradle.kts || sed -i 's/dependencies {/dependencies {\n    implementation("com.startapp:inapp-sdk:5.1.0")/' app/build.gradle.kts
 grep -q "com.startapp.sdk.APPLICATION_ID" app/src/main/AndroidManifest.xml || sed -i 's|</application>|        <meta-data android:name="com.startapp.sdk.APPLICATION_ID" android:value="210732074" />\n    </application>|' app/src/main/AndroidManifest.xml
 
+# 1. Interactive Circle Photo Crop Dialog
 mkdir -p app/src/main/java/com/example/ui/components
 cat << 'EOF' > app/src/main/java/com/example/ui/components/CirclePhotoCropDialog.kt
 package com.example.ui.components
@@ -87,60 +88,80 @@ fun CirclePhotoCropDialog(imageUri: Uri, title: String = "Crop Photo", onDismiss
 }
 EOF
 
-python3 -c '
-p = "app/src/main/java/com/example/data/repository/CricscoreRepository.kt"
-s = open(p).read()
-if "flow.first" not in s: s = s.replace("import kotlinx.coroutines.flow.Flow", "import kotlinx.coroutines.flow.Flow\nimport kotlinx.coroutines.flow.first", 1)
-if "hydrateMatchesFromCloud" not in s:
-    fn = """
-    suspend fun hydrateMatchesFromCloud(docs: List<Map<String, Any>>) {
-        val ex = dao.observeAllMatches().first()
-        for (d in docs) {
-            val h = (d["hostTeam"] as? String)?.trim().orEmpty(); val v = (d["visitorTeam"] as? String)?.trim().orEmpty()
-            if (h.isEmpty() || v.isEmpty() || ex.any { it.hostTeam.equals(h, true) && it.visitorTeam.equals(v, true) }) continue
-            val sum = (d["resultSummary"] as? String) ?: (d["chaseSummary"] as? String) ?: ""
-            val st = (d["matchStatus"] as? String)?.uppercase().orEmpty()
-            val id = dao.insertMatch(MatchEntity(hostTeam = h, visitorTeam = v, tossWinner = (d["tossWinner"] as? String)?.ifBlank { h } ?: h, tossDecision = (d["tossDecision"] as? String)?.ifBlank { "BAT" } ?: "BAT", totalOvers = (d["totalOvers"] as? Number)?.toInt() ?: 10, playersPerTeam = (d["playersPerTeam"] as? Number)?.toInt() ?: 11, wideReball = true, wideRuns = 1, noBallReball = true, noBallRuns = 1, lastManStands = false))
-            dao.updateMatchStatus(id, (d["isCompleted"] as? Boolean) ?: (st == "COMPLETED" || st == "FINISHED"), sum)
-            dao.insertEvent(BallEventEntity(matchId = id, inningsNumber = 1, sequence = 1, eventType = EventType.START_INNINGS.name, strikerName = "Batter 1", nonStrikerName = "Batter 2", bowlerName = "Bowler 1"))
-        }
-    }
-"""
-    s = s[:s.rfind("}")] + fn + "\n}\n"
-    open(p, "w").write(s)
-'
+# 2. Global Completed Matches & All Admin Players Helper
+cat << 'EOF' > app/src/main/java/com/example/ui/screens/GlobalCloudExtras.kt
+package com.example.ui.screens
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.google.firebase.Firebase
+import com.google.firebase.firestore.firestore
+import kotlinx.coroutines.tasks.await
 
-cat << 'EOF' > app/src/main/java/com/example/CloudMatchSyncer.kt
-package com.example
-import androidx.compose.runtime.*; import androidx.compose.ui.platform.LocalContext
-import com.example.data.local.*; import com.example.data.repository.CricscoreRepository
-import com.google.firebase.Firebase; import com.google.firebase.auth.*; import com.google.firebase.firestore.firestore
-import kotlinx.coroutines.*; import kotlinx.coroutines.tasks.await
+data class CloudCompletedMatchItem(
+    val code: String, val host: String, val visitor: String,
+    val summary: String, val admin: String, val inn1: String, val inn2: String
+)
 
 @Composable
-fun CloudMatchAutoRestorer() {
-    val ctx = LocalContext.current; val scope = rememberCoroutineScope(); var done by remember { mutableStateOf<String?>(null) }
-    DisposableEffect(Unit) {
-        val l = FirebaseAuth.AuthStateListener { a ->
-            val u = a.currentUser?.uid ?: return@AuthStateListener; if (done == u) return@AuthStateListener; done = u
-            scope.launch {
-                try {
-                    val c = Firebase.firestore.collection("live_matches")
-                    val all = (c.whereEqualTo("adminId", u).get().await().documents + c.whereEqualTo("adminId", "").get().await().documents).distinctBy { it.id }.mapNotNull { it.data }
-                    if (all.isNotEmpty()) withContext(Dispatchers.IO) { val db = CricscoreDatabase.getInstance(ctx.applicationContext); CricscoreRepository(db.cricscoreDao(), PreferencesManager(ctx.applicationContext)).hydrateMatchesFromCloud(all) }
-                } catch (_: Throwable) {}
+fun CompletedCloudMatchesTab(onOpenMatch: (String) -> Unit) {
+    var list by remember { mutableStateOf<List<CloudCompletedMatchItem>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var search by remember { mutableStateOf("") }
+
+    LaunchedEffect(Unit) {
+        try {
+            val snap = Firebase.firestore.collection("live_matches").limit(150).get().await()
+            list = snap.documents.mapNotNull { d ->
+                val st = (d.getString("matchStatus") ?: "").uppercase()
+                val done = (d.getBoolean("isCompleted") == true) || st == "COMPLETED" || st == "FINISHED" || !(d.getString("resultSummary").isNullOrBlank())
+                if (!done) return@mapNotNull null
+                CloudCompletedMatchItem(
+                    code = d.id,
+                    host = d.getString("hostTeam") ?: "Team A",
+                    visitor = d.getString("visitorTeam") ?: "Team B",
+                    summary = d.getString("resultSummary")?.ifBlank { d.getString("chaseSummary") ?: "Match Completed" } ?: "Match Completed",
+                    admin = d.getString("adminName")?.ifBlank { "Admin" } ?: "Admin",
+                    inn1 = d.getString("innings1Summary") ?: "",
+                    inn2 = d.getString("innings2Summary") ?: ""
+                )
             }
-        }
-        Firebase.auth.addAuthStateListener(l); onDispose { Firebase.auth.removeAuthStateListener(l) }
+        } catch (_: Throwable) {}
+        loading = false
     }
-}
-EOF
 
-python3 -c '
-p = "app/src/main/java/com/example/MainActivity.kt"
-s = open(p).read()
-if "CloudMatchAutoRestorer" not in s: open(p, "w").write(s.replace("val auth = Firebase.auth", "com.example.CloudMatchAutoRestorer()\n    val auth = Firebase.auth", 1))
-'
+    val filtered = remember(list, search) {
+        if (search.isBlank()) list else list.filter {
+            it.host.contains(search, true) || it.visitor.contains(search, true) || it.code.contains(search, true) || it.admin.contains(search, true)
+        }
+    }
 
-sed -i "s/versionName = \".*\"/versionName = \"v1.0.$RUN_NUM\"/" app/build.gradle.kts
-sed -i "s/versionCode = [0-9]*/versionCode = $RUN_NUM/" app/build.gradle.kts
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().widthIn(max = 680.dp),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            OutlinedTextField(
+                value = search, onValueChange = { search = it },
+                placeholder = { Text("Search completed match, team, code...") },
+                singleLine = true, modifier = Modifier.fillMaxWidth()
+            )
+        }
+        if (loading) {
+            item { Box(Modifier.fillMaxWidth().padding(24.dp)) { CircularProgressIndicator() } }
+        } else if (filtered.isEmpty()) {
+            item { Text("No completed matches found yet.", style = MaterialTheme.typography.bodyMedium) }
+        } else {
+            items(filtered, key = { it.code }) { m ->
+                Card(
+                    modifier = Modifier.fillMaxWidth().clickable { onOpenMatch(m.code) },
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                ) {
