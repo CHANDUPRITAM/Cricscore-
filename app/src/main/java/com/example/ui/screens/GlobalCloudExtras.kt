@@ -12,12 +12,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.local.CricscoreDatabase
-import com.google.firebase.Firebase
-import com.google.firebase.firestore.firestore
+import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+
+private const val DB_ID = "ai-studio-android-crickets-0d5211b4-9b9d-49a5-a2db-0e35a9cfd9f7"
+private fun targetDb(): FirebaseFirestore = FirebaseFirestore.getInstance(DB_ID)
 
 data class CompletedMatchItem(
     val code: String,
@@ -60,7 +62,7 @@ fun CompletedCloudMatchesTab(onOpenMatch: (String) -> Unit) {
         } catch (_: Throwable) {}
 
         try {
-            val snap = Firebase.firestore.collection("live_matches").limit(150).get().await()
+            val snap = targetDb().collection("live_matches").limit(150).get().await()
             for (d in snap.documents) {
                 val h = d.getString("hostTeam")?.trim().orEmpty()
                 val v = d.getString("visitorTeam")?.trim().orEmpty()
@@ -147,7 +149,8 @@ fun AllAdminSavedPlayersBanner() {
     LaunchedEffect(Unit) {
         try {
             val map = linkedMapOf<String, Pair<String, String>>()
-            for (d in Firebase.firestore.collection("live_matches").limit(150).get().await().documents) {
+            val db = targetDb()
+            for (d in db.collection("live_matches").limit(150).get().await().documents) {
                 val h = d.getString("hostTeam") ?: "Team"
                 val v = d.getString("visitorTeam") ?: "Team"
                 for (k in listOf("strikerName", "nonStrikerName", "bowlerName")) {
@@ -163,7 +166,7 @@ fun AllAdminSavedPlayersBanner() {
                     if (nm.isNotBlank()) map.putIfAbsent(nm.lowercase(), nm to v)
                 }
             }
-            for (u in Firebase.firestore.collection("users").limit(100).get().await().documents) {
+            for (u in db.collection("users").limit(100).get().await().documents) {
                 (u.get("savedTeams") as? List<*>)?.forEach { t ->
                     val tm = t as? Map<*, *> ?: return@forEach
                     val tn = (tm["name"] as? String) ?: "Saved Team"
