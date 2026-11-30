@@ -37,7 +37,6 @@ fun CompletedCloudMatchesTab(onOpenMatch: (String) -> Unit) {
     var list by remember { mutableStateOf<List<CompletedMatchItem>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var search by remember { mutableStateOf("") }
-    var errMsg by remember { mutableStateOf("") }
 
     LaunchedEffect(Unit) {
         val merged = linkedMapOf<String, CompletedMatchItem>()
@@ -48,15 +47,7 @@ fun CompletedCloudMatchesTab(onOpenMatch: (String) -> Unit) {
             for (m in localMatches) {
                 if (m.isCompleted || m.resultSummary.isNotBlank()) {
                     val key = "${m.hostTeam}_${m.visitorTeam}_${m.resultSummary}".lowercase()
-                    merged[key] = CompletedMatchItem(
-                        code = "LOCAL-${m.id}",
-                        host = m.hostTeam,
-                        visitor = m.visitorTeam,
-                        summary = m.resultSummary.ifBlank { "Completed" },
-                        admin = "This Device",
-                        inn1 = "",
-                        inn2 = ""
-                    )
+                    merged[key] = CompletedMatchItem("LOCAL-${m.id}", m.hostTeam, m.visitorTeam, m.resultSummary.ifBlank { "Completed" }, "This Device", "", "")
                 }
             }
         } catch (_: Throwable) {}
@@ -79,9 +70,7 @@ fun CompletedCloudMatchesTab(onOpenMatch: (String) -> Unit) {
                     inn2 = d.getString("innings2Summary") ?: ""
                 )
             }
-        } catch (e: Throwable) {
-            errMsg = e.message ?: ""
-        }
+        } catch (_: Throwable) {}
 
         list = merged.values.toList()
         loading = false
@@ -100,7 +89,7 @@ fun CompletedCloudMatchesTab(onOpenMatch: (String) -> Unit) {
             OutlinedTextField(
                 value = search,
                 onValueChange = { search = it },
-                placeholder = { Text("Search completed match, team, code...") },
+                placeholder = { Text("Search completed match, team, admin, code...") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -108,12 +97,7 @@ fun CompletedCloudMatchesTab(onOpenMatch: (String) -> Unit) {
         if (loading) {
             item { CircularProgressIndicator() }
         } else if (filtered.isEmpty()) {
-            item {
-                Text(
-                    if (errMsg.isNotBlank()) "Cloud notice: $errMsg" else "No completed matches found yet.",
-                    style = MaterialTheme.typography.bodyMedium
-                )
-            }
+            item { Text("No completed matches found yet.") }
         } else {
             items(filtered, key = { it.code }) { m ->
                 Card(
@@ -126,7 +110,7 @@ fun CompletedCloudMatchesTab(onOpenMatch: (String) -> Unit) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("COMPLETED • ${m.code}", style = MaterialTheme.typography.labelSmall, color = Color(0xFF1B7A43), fontWeight = FontWeight.Bold)
                             if (!m.code.startsWith("LOCAL-")) {
-                                Text("Tap for Scorecard", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                Text("Tap for Scorecard →", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                             }
                         }
                         Text("${m.host} vs ${m.visitor}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -143,62 +127,77 @@ fun CompletedCloudMatchesTab(onOpenMatch: (String) -> Unit) {
 
 @Composable
 fun AllAdminSavedPlayersBanner() {
-    var players by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    var players by remember { mutableStateOf<List<Triple<String, String, String>>>(emptyList()) }
     var q by remember { mutableStateOf("") }
 
     LaunchedEffect(Unit) {
         try {
-            val map = linkedMapOf<String, Pair<String, String>>()
+            val map = linkedMapOf<String, Triple<String, String, String>>()
             val db = targetDb()
-            for (d in db.collection("live_matches").limit(150).get().await().documents) {
-                val h = d.getString("hostTeam") ?: "Team"
-                val v = d.getString("visitorTeam") ?: "Team"
-                for (k in listOf("strikerName", "nonStrikerName", "bowlerName")) {
-                    val nm = d.getString(k)?.trim().orEmpty()
-                    if (nm.isNotBlank()) map.putIfAbsent(nm.lowercase(), nm to "$h vs $v")
-                }
-                (d.get("battingCardLines") as? List<*>)?.forEach {
-                    val nm = (it as? String)?.substringBefore(":")?.substringBefore("(")?.trim().orEmpty()
-                    if (nm.isNotBlank()) map.putIfAbsent(nm.lowercase(), nm to h)
-                }
-                (d.get("bowlingCardLines") as? List<*>)?.forEach {
-                    val nm = (it as? String)?.substringBefore(":")?.substringBefore("(")?.trim().orEmpty()
-                    if (nm.isNotBlank()) map.putIfAbsent(nm.lowercase(), nm to v)
+
+            fun addPlayer(rawName: String?, team: String, info: String = "Saved Player") {
+                val nm = rawName?.trim().orEmpty()
+                if (nm.isBlank() || nm.equals("Batter", true) || nm.equals("Batter 2", true) || nm.equals("Bowler", true)) return
+                val k = nm.lowercase()
+                val old = map[k]
+                if (old == null || (old.third == "Saved Player" && info != "Saved Player")) {
+                    map[k] = Triple(nm, team, info)
                 }
             }
+
+            for (d in db.collection("live_matches").limit(150).get().await().documents) {
+                val h = d.getString("hostTeam") ?: "Team A"
+                val v = d.getString("visitorTeam") ?: "Team B"
+                val adm = d.getString("adminName")?.ifBlank { "Admin" } ?: "Admin"
+                addPlayer(d.getString("strikerName"), "$h ($adm)", d.getString("strikerStats") ?: "Batter")
+                addPlayer(d.getString("nonStrikerName"), "$h ($adm)", d.getString("nonStrikerStats") ?: "Batter")
+                addPlayer(d.getString("bowlerName"), "$v ($adm)", d.getString("bowlerStats") ?: "Bowler")
+
+                (d.get("battingCardLines") as? List<*>)?.forEach { line ->
+                    val s = line as? String ?: return@forEach
+                    val nm = s.substringBefore(":").substringBefore("(").trim()
+                    val st = s.substringAfter(":", "").trim().ifBlank { "Played in $h vs $v" }
+                    addPlayer(nm, "$h ($adm)", st)
+                }
+                (d.get("bowlingCardLines") as? List<*>)?.forEach { line ->
+                    val s = line as? String ?: return@forEach
+                    val nm = s.substringBefore(":").substringBefore("(").trim()
+                    val st = s.substringAfter(":", "").trim().ifBlank { "Bowled in $h vs $v" }
+                    addPlayer(nm, "$v ($adm)", st)
+                }
+            }
+
             for (u in db.collection("users").limit(100).get().await().documents) {
+                val uName = u.getString("displayName") ?: u.getString("name") ?: u.getString("email")?.substringBefore("@") ?: "Admin"
                 (u.get("savedTeams") as? List<*>)?.forEach { t ->
                     val tm = t as? Map<*, *> ?: return@forEach
                     val tn = (tm["name"] as? String) ?: "Saved Team"
                     (tm["players"] as? List<*>)?.forEach { pl ->
                         val pn = (pl as? Map<*, *>)?.get("name") as? String ?: (pl as? String) ?: ""
-                        if (pn.isNotBlank()) map.putIfAbsent(pn.trim().lowercase(), pn.trim() to tn)
+                        addPlayer(pn, "$tn ($uName)")
                     }
                 }
+                try {
+                    for (tDoc in db.collection("users").document(u.id).collection("teams").limit(50).get().await().documents) {
+                        val tn = tDoc.getString("name") ?: "Team"
+                        (tDoc.get("players") as? List<*>)?.forEach { pl ->
+                            val pn = (pl as? Map<*, *>)?.get("name") as? String ?: (pl as? String) ?: ""
+                            addPlayer(pn, "$tn ($uName)")
+                        }
+                    }
+                } catch (_: Throwable) {}
             }
+
             players = map.values.toList()
         } catch (_: Throwable) {}
     }
 
     if (players.isNotEmpty()) {
-        val shown = if (q.isBlank()) players else players.filter { it.first.contains(q, true) || it.second.contains(q, true) }
-        Card(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("All App Players Directory (${players.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                OutlinedTextField(
-                    value = q,
-                    onValueChange = { q = it },
-                    placeholder = { Text("Search any saved player...") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                shown.take(60).forEach {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(it.first, fontWeight = FontWeight.Medium)
-                        Text(it.second, style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-            }
+        val shown = if (q.isBlank()) players else players.filter {
+            it.first.contains(q, true) || it.second.contains(q, true) || it.third.contains(q, true)
         }
-    }
-}
+        Card(
+            modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+        ) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
