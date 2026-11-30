@@ -12,6 +12,8 @@ grep -q "com.startapp:inapp-sdk" app/build.gradle.kts || sed -i 's/dependencies 
 grep -q "com.startapp.sdk.APPLICATION_ID" app/src/main/AndroidManifest.xml || sed -i 's|</application>|        <meta-data android:name="com.startapp.sdk.APPLICATION_ID" android:value="210732074" />\n    </application>|' app/src/main/AndroidManifest.xml
 
 python3 -c '
+import re
+
 p = "app/src/main/java/com/example/ui/screens/GlobalCloudExtras.kt"
 s = open(p).read()
 head, sep, _ = s.partition("fun AllAdminSavedPlayersBanner()")
@@ -85,13 +87,39 @@ if sep:
 """
     open(p, "w").write(head + body)
 
-p2 = "app/src/main/java/com/example/ui/screens/SpectatorPlayerCareerSheet.kt"
+p2 = "app/src/main/java/com/example/ui/screens/LiveSpectatorScreen.kt"
 s2 = open(p2).read()
-if "AllAdminSavedPlayersBanner" not in s2:
-    s2 = s2.replace("items(filteredPlayers", "item(key = \"global_admin_players\") { AllAdminSavedPlayersBanner() }\n        items(filteredPlayers", 1)
-    if "AllAdminSavedPlayersBanner" not in s2:
-        s2 = s2.replace("items(", "item(key = \"global_admin_players\") { AllAdminSavedPlayersBanner() }\n        items(", 1)
-    open(p2, "w").write(s2)
+pattern = r"Tab\(\s*selected\s*=\s*selectedTopTab\s*==\s*1,.*?Box\("
+replacement = """Tab(
+                selected = selectedTopTab == 1,
+                onClick = { selectedTopTab = 1 },
+                text = { Text("Completed", maxLines = 1, fontWeight = if (selectedTopTab == 1) FontWeight.Bold else FontWeight.Medium) }
+            )
+            Tab(
+                selected = selectedTopTab == 2,
+                onClick = { selectedTopTab = 2 },
+                text = {
+                    val countLabel = if (allSearchablePlayers.isNotEmpty()) " (${allSearchablePlayers.size})" else ""
+                    Text("Players$countLabel", maxLines = 1, fontWeight = if (selectedTopTab == 2) FontWeight.Bold else FontWeight.Medium)
+                }
+            )
+        }
+
+        Box("""
+s2 = re.sub(pattern, replacement, s2, count=1, flags=re.DOTALL)
+s2 = s2.replace("selectedTopTab == 1", "selectedTopTab == 2").replace("onClick = { selectedTopTab = 1 }", "onClick = { selectedTopTab = 2 }")
+s2 = s2.replace("selected = selectedTopTab == 2,\n                onClick = { selectedTopTab = 2 },\n                text = { Text(\"Completed\"", "selected = selectedTopTab == 1,\n                onClick = { selectedTopTab = 1 },\n                text = { Text(\"Completed\"")
+if "CompletedCloudMatchesTab" not in s2:
+    s2 = s2.replace("if (selectedTopTab == 0) {", "if (selectedTopTab == 1) { CompletedCloudMatchesTab(onOpenMatch = { viewModel.watchMatchByCode(it) }) } else if (selectedTopTab == 0) {", 1)
+open(p2, "w").write(s2)
+
+p3 = "app/src/main/java/com/example/ui/screens/SpectatorPlayerCareerSheet.kt"
+s3 = open(p3).read()
+if "AllAdminSavedPlayersBanner" not in s3:
+    s3 = s3.replace("items(filteredPlayers", "item(key = \"global_admin_players\") { AllAdminSavedPlayersBanner() }\n        items(filteredPlayers", 1)
+    if "AllAdminSavedPlayersBanner" not in s3:
+        s3 = s3.replace("items(", "item(key = \"global_admin_players\") { AllAdminSavedPlayersBanner() }\n        items(", 1)
+    open(p3, "w").write(s3)
 '
 
 sed -i "s/versionName = \".*\"/versionName = \"v1.0.$RUN_NUM\"/" app/build.gradle.kts
