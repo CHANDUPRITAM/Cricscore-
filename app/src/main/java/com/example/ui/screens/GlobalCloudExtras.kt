@@ -8,11 +8,16 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.local.CricscoreDatabase
 import com.google.firebase.Firebase
 import com.google.firebase.firestore.firestore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
 
 data class CompletedMatchItem(
     val code: String,
@@ -26,27 +31,57 @@ data class CompletedMatchItem(
 
 @Composable
 fun CompletedCloudMatchesTab(onOpenMatch: (String) -> Unit) {
+    val ctx = LocalContext.current
     var list by remember { mutableStateOf<List<CompletedMatchItem>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var search by remember { mutableStateOf("") }
+    var errMsg by remember { mutableStateOf("") }
 
     LaunchedEffect(Unit) {
+        val merged = linkedMapOf<String, CompletedMatchItem>()
+        try {
+            val localMatches = withContext(Dispatchers.IO) {
+                CricscoreDatabase.getInstance(ctx.applicationContext).cricscoreDao().observeAllMatches().first()
+            }
+            for (m in localMatches) {
+                if (m.isCompleted || m.resultSummary.isNotBlank()) {
+                    val key = "${m.hostTeam}_${m.visitorTeam}_${m.resultSummary}".lowercase()
+                    merged[key] = CompletedMatchItem(
+                        code = "LOCAL-${m.id}",
+                        host = m.hostTeam,
+                        visitor = m.visitorTeam,
+                        summary = m.resultSummary.ifBlank { "Completed" },
+                        admin = "This Device",
+                        inn1 = "",
+                        inn2 = ""
+                    )
+                }
+            }
+        } catch (_: Throwable) {}
+
         try {
             val snap = Firebase.firestore.collection("live_matches").limit(150).get().await()
-            list = snap.documents.mapNotNull { d ->
-if (d.getBoolean("isLive") == true) return@mapNotNull null
-val res = d.getString("resultSummary") ?: ""
-                CompletedMatchItem(
+            for (d in snap.documents) {
+                val h = d.getString("hostTeam")?.trim().orEmpty()
+                val v = d.getString("visitorTeam")?.trim().orEmpty()
+                if (h.isEmpty() && v.isEmpty()) continue
+                val res = d.getString("resultSummary")?.ifBlank { d.getString("chaseSummary") ?: "" } ?: ""
+                val key = "${h}_${v}_${res}".lowercase()
+                merged[key] = CompletedMatchItem(
                     code = d.id,
-                    host = d.getString("hostTeam") ?: "Team A",
-                    visitor = d.getString("visitorTeam") ?: "Team B",
-                    summary = res.ifBlank { d.getString("chaseSummary") ?: "Match Completed" },
+                    host = h.ifBlank { "Team A" },
+                    visitor = v.ifBlank { "Team B" },
+                    summary = res.ifBlank { "Live / Completed Match" },
                     admin = d.getString("adminName")?.ifBlank { "Admin" } ?: "Admin",
                     inn1 = d.getString("innings1Summary") ?: "",
                     inn2 = d.getString("innings2Summary") ?: ""
                 )
             }
-        } catch (_: Throwable) {}
+        } catch (e: Throwable) {
+            errMsg = e.message ?: ""
+        }
+
+        list = merged.values.toList()
         loading = false
     }
 
@@ -71,17 +106,26 @@ val res = d.getString("resultSummary") ?: ""
         if (loading) {
             item { CircularProgressIndicator() }
         } else if (filtered.isEmpty()) {
-            item { Text("No completed matches found yet.") }
+            item {
+                Text(
+                    if (errMsg.isNotBlank()) "Cloud notice: $errMsg" else "No completed matches found yet.",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            }
         } else {
             items(filtered, key = { it.code }) { m ->
                 Card(
-                    modifier = Modifier.fillMaxWidth().clickable { onOpenMatch(m.code) },
+                    modifier = Modifier.fillMaxWidth().clickable {
+                        if (!m.code.startsWith("LOCAL-")) onOpenMatch(m.code)
+                    },
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
                 ) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("COMPLETED • ${m.code}", style = MaterialTheme.typography.labelSmall, color = Color(0xFF1B7A43), fontWeight = FontWeight.Bold)
-                            Text("Tap for Scorecard", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            if (!m.code.startsWith("LOCAL-")) {
+                                Text("Tap for Scorecard", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            }
                         }
                         Text("${m.host} vs ${m.visitor}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         if (m.inn1.isNotBlank()) Text(m.inn1, style = MaterialTheme.typography.bodySmall)
