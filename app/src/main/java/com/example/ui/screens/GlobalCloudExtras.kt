@@ -34,11 +34,8 @@ fun CompletedCloudMatchesTab(onOpenMatch: (String) -> Unit) {
         try {
             val snap = Firebase.firestore.collection("live_matches").limit(150).get().await()
             list = snap.documents.mapNotNull { d ->
-                val st = (d.getString("matchStatus") ?: "").uppercase()
-                val res = d.getString("resultSummary") ?: ""
-                if (d.getBoolean("isCompleted") != true && st != "COMPLETED" && st != "FINISHED" && res.isBlank()) {
-                    return@mapNotNull null
-                }
+if (d.getBoolean("isLive") == true) return@mapNotNull null
+val res = d.getString("resultSummary") ?: ""
                 CompletedMatchItem(
                     code = d.id,
                     host = d.getString("hostTeam") ?: "Team A",
