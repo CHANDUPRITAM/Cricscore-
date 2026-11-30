@@ -16,6 +16,9 @@ import re
 
 p = "app/src/main/java/com/example/ui/screens/GlobalCloudExtras.kt"
 s = open(p).read()
+s = s.replace(".limit(150)", ".limit(500)")
+s = s.replace("if (h.isEmpty() && v.isEmpty()) continue", "val allText = d.data?.values?.joinToString(\" \") ?: \"\"")
+s = s.replace("it.admin.contains(search, true)", "it.admin.contains(search, true) || it.batLines.any { b -> b.contains(search, true) } || it.bowlLines.any { b -> b.contains(search, true) }")
 head, sep, _ = s.partition("fun AllAdminSavedPlayersBanner()")
 if sep:
     body = """fun AllAdminSavedPlayersBanner() {
@@ -29,11 +32,12 @@ if sep:
                 val nm = raw?.substringBefore("|")?.substringBefore(":")?.substringBefore("(")?.replace("*", "")?.trim().orEmpty()
                 if (nm.isBlank() || nm.equals("Batter", true) || nm.equals("Batter 2", true) || nm.equals("Bowler", true)) return
                 val k = nm.lowercase()
-                if (map.get(k) == null || (map.get(k)?.third == "Saved Player" && info != "Saved Player")) {
+                val old = map.get(k)
+                if (old == null || (old.third == "Saved Player" && info != "Saved Player") || info.contains("W:5") || info.contains("W:4")) {
                     map.put(k, Triple(nm, team, info))
                 }
             }
-            for (d in db.collection("live_matches").limit(150).get().await().documents) {
+            for (d in db.collection("live_matches").limit(500).get().await().documents) {
                 val h = d.getString("hostTeam") ?: "Team A"
                 val v = d.getString("visitorTeam") ?: "Team B"
                 val adm = d.getString("adminName")?.ifBlank { "Admin" } ?: "Admin"
@@ -51,7 +55,7 @@ if sep:
                     addP(a.firstOrNull(), "$v ($adm)", st)
                 }
             }
-            for (u in db.collection("users").limit(100).get().await().documents) {
+            for (u in db.collection("users").limit(200).get().await().documents) {
                 val un = u.getString("displayName") ?: u.getString("name") ?: u.getString("email")?.substringBefore("@") ?: "Admin"
                 (u.get("savedTeams") as? List<*>)?.forEach { t ->
                     val tm = t as? Map<*, *> ?: return@forEach
@@ -66,11 +70,11 @@ if sep:
     }
     if (players.isNotEmpty()) {
         val shown = if (q.isBlank()) players else players.filter { it.first.contains(q, true) || it.second.contains(q, true) || it.third.contains(q, true) }
-        Card(Modifier.fillMaxWidth().padding(bottom = 12.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
+        Card(Modifier.fillMaxWidth().padding(12.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("All App Players & Career (${players.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                OutlinedTextField(value = q, onValueChange = { q = it }, placeholder = { Text("Search any player...") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                shown.take(100).forEach { (name, team, stats) ->
+                OutlinedTextField(value = q, onValueChange = { q = it }, placeholder = { Text("Search any player (e.g. Sachidanand)...") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                shown.take(120).forEach { (name, team, stats) ->
                     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text(name, fontWeight = FontWeight.Bold)
@@ -111,15 +115,10 @@ s2 = s2.replace("selectedTopTab == 1", "selectedTopTab == 2").replace("onClick =
 s2 = s2.replace("selected = selectedTopTab == 2,\n                onClick = { selectedTopTab = 2 },\n                text = { Text(\"Completed\"", "selected = selectedTopTab == 1,\n                onClick = { selectedTopTab = 1 },\n                text = { Text(\"Completed\"")
 if "CompletedCloudMatchesTab" not in s2:
     s2 = s2.replace("if (selectedTopTab == 0) {", "if (selectedTopTab == 1) { CompletedCloudMatchesTab(onOpenMatch = { viewModel.watchMatchByCode(it) }) } else if (selectedTopTab == 0) {", 1)
+if "AllAdminSavedPlayersBanner" not in s2:
+    s2 = s2.replace("} else {", "} else { Column(Modifier.fillMaxSize()) { AllAdminSavedPlayersBanner() }", 1)
+    s2 = s2.replace("AllPlayersCareerTab(", "AllPlayersCareerTab(")
 open(p2, "w").write(s2)
-
-p3 = "app/src/main/java/com/example/ui/screens/SpectatorPlayerCareerSheet.kt"
-s3 = open(p3).read()
-if "AllAdminSavedPlayersBanner" not in s3:
-    s3 = s3.replace("items(filteredPlayers", "item(key = \"global_admin_players\") { AllAdminSavedPlayersBanner() }\n        items(filteredPlayers", 1)
-    if "AllAdminSavedPlayersBanner" not in s3:
-        s3 = s3.replace("items(", "item(key = \"global_admin_players\") { AllAdminSavedPlayersBanner() }\n        items(", 1)
-    open(p3, "w").write(s3)
 '
 
 sed -i "s/versionName = \".*\"/versionName = \"v1.0.$RUN_NUM\"/" app/build.gradle.kts
