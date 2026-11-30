@@ -14,8 +14,9 @@ grep -q "com.startapp.sdk.APPLICATION_ID" app/src/main/AndroidManifest.xml || se
 python3 -c '
 p = "app/src/main/java/com/example/ui/screens/GlobalCloudExtras.kt"
 s = open(p).read()
-if "fun AllAdminSavedPlayersBanner()" in s:
-    s = s.split("fun AllAdminSavedPlayersBanner()") + """fun AllAdminSavedPlayersBanner() {
+head, sep, _ = s.partition("fun AllAdminSavedPlayersBanner()")
+if sep:
+    body = """fun AllAdminSavedPlayersBanner() {
     var players by remember { mutableStateOf<List<Triple<String, String, String>>>(emptyList()) }
     var q by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
@@ -26,7 +27,9 @@ if "fun AllAdminSavedPlayersBanner()" in s:
                 val nm = raw?.substringBefore("|")?.substringBefore(":")?.substringBefore("(")?.replace("*", "")?.trim().orEmpty()
                 if (nm.isBlank() || nm.equals("Batter", true) || nm.equals("Batter 2", true) || nm.equals("Bowler", true)) return
                 val k = nm.lowercase()
-                if (map[k] == null || (map[k]?.third == "Saved Player" && info != "Saved Player")) map[k] = Triple(nm, team, info)
+                if (map.get(k) == null || (map.get(k)?.third == "Saved Player" && info != "Saved Player")) {
+                    map.put(k, Triple(nm, team, info))
+                }
             }
             for (d in db.collection("live_matches").limit(150).get().await().documents) {
                 val h = d.getString("hostTeam") ?: "Team A"
@@ -37,12 +40,12 @@ if "fun AllAdminSavedPlayersBanner()" in s:
                 addP(d.getString("bowlerName"), "$v ($adm)")
                 (d.get("battingCardLines") as? List<*>)?.forEach { l ->
                     val a = (l as? String)?.split("|") ?: return@forEach
-                    val st = if (a.size >= 6) "Bat: ${a}(${a}b) 4s:${a} 6s:${a}" else "Played in $h vs $v"
+                    val st = if (a.size >= 6) "Bat: " + a.getOrElse(1){"0"} + "(" + a.getOrElse(2){"0"} + "b) 4s:" + a.getOrElse(3){"0"} + " 6s:" + a.getOrElse(4){"0"} else "Played in $h vs $v"
                     addP(a.firstOrNull(), "$h ($adm)", st)
                 }
                 (d.get("bowlingCardLines") as? List<*>)?.forEach { l ->
                     val a = (l as? String)?.split("|") ?: return@forEach
-                    val st = if (a.size >= 6) "Bowl: ${a}ov R:${a} W:${a}" else "Bowled in $h vs $v"
+                    val st = if (a.size >= 6) "Bowl: " + a.getOrElse(1){"0"} + "ov R:" + a.getOrElse(3){"0"} + " W:" + a.getOrElse(4){"0"} else "Bowled in $h vs $v"
                     addP(a.firstOrNull(), "$v ($adm)", st)
                 }
             }
@@ -50,8 +53,8 @@ if "fun AllAdminSavedPlayersBanner()" in s:
                 val un = u.getString("displayName") ?: u.getString("name") ?: u.getString("email")?.substringBefore("@") ?: "Admin"
                 (u.get("savedTeams") as? List<*>)?.forEach { t ->
                     val tm = t as? Map<*, *> ?: return@forEach
-                    val tn = (tm["name"] as? String) ?: "Saved Team"
-                    (tm["players"] as? List<*>)?.forEach { pl ->
+                    val tn = (tm.get("name") as? String) ?: "Saved Team"
+                    (tm.get("players") as? List<*>)?.forEach { pl ->
                         addP((pl as? Map<*, *>)?.get("name") as? String ?: (pl as? String), "$tn ($un)")
                     }
                 }
@@ -80,7 +83,7 @@ if "fun AllAdminSavedPlayersBanner()" in s:
     }
 }
 """
-open(p, "w").write(s)
+    open(p, "w").write(head + body)
 
 p2 = "app/src/main/java/com/example/ui/screens/SpectatorPlayerCareerSheet.kt"
 s2 = open(p2).read()
