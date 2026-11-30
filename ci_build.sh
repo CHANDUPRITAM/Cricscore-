@@ -116,8 +116,8 @@ s2 = s2.replace("selected = selectedTopTab == 2,\n                onClick = { se
 if "CompletedCloudMatchesTab" not in s2:
     s2 = s2.replace("if (selectedTopTab == 0) {", "if (selectedTopTab == 1) { CompletedCloudMatchesTab(onOpenMatch = { viewModel.watchMatchByCode(it) }) } else if (selectedTopTab == 0) {", 1)
 if "AllAdminSavedPlayersBanner" not in s2:
-    s2 = s2.replace("} else {", "} else { Column(Modifier.fillMaxSize()) { AllAdminSavedPlayersBanner() }", 1)
-    s2 = s2.replace("AllPlayersCareerTab(", "AllPlayersCareerTab(")
+    s2 = s2.replace("AllPlayersCareerTab(", "Column(Modifier.fillMaxSize()) { AllAdminSavedPlayersBanner(); AllPlayersCareerTab(", 1)
+    s2 = s2.replace("onSelectPlayer = { selectedCareerPlayer = it }\n                )", "onSelectPlayer = { selectedCareerPlayer = it }\n                ) }", 1)
 open(p2, "w").write(s2)
 '
 
