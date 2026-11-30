@@ -14,20 +14,72 @@ grep -q "com.startapp.sdk.APPLICATION_ID" app/src/main/AndroidManifest.xml || se
 python3 -c '
 p = "app/src/main/java/com/example/ui/screens/GlobalCloudExtras.kt"
 s = open(p).read()
-s = s.replace("val st = if (p.size >= 6) \"Bat: ${p.getOrElse(1){\"0\"}}(${p.getOrElse(2){\"0\"}}b) • 4s:${p.getOrElse(3){\"0\"}} 6s:${p.getOrElse(4){\"0\"}}\"", "val st = if (p.size >= 6) \"Bat: ${p[1]}(${p[2]}b) 4s:${p[3]} 6s:${p[4]}\"")
-s = s.replace("val st = if (p.size >= 6) \"Bowl: ${p.getOrElse(1){\"0\"}}ov • R:${p.getOrElse(3){\"0\"}} • W:${p.getOrElse(4){\"0\"}}\"", "val st = if (p.size >= 6) \"Bowl: ${p[1]}ov R:${p[3]} W:${p[4]}\"")
-# Fix missing closing brace or paren near line 194
-lines = s.splitlines()
-fixed = []
-for ln in lines:
-    if "val st = if (p.size >= 6)" in ln and ln.count("\"") % 2 != 0:
-        ln = ln + "\""
-    if "val st = if (p.size >= 6)" in ln and ln.count("(") > ln.count(")"):
-        ln = ln + ")" * (ln.count("(") - ln.count(")"))
-    fixed.append(ln)
-s = "\n".join(fixed)
-if s.count("{") > s.count("}"):
-    s += "\n" + ("}\n" * (s.count("{") - s.count("}")))
+if "fun AllAdminSavedPlayersBanner()" in s:
+    s = s.split("fun AllAdminSavedPlayersBanner()") + """fun AllAdminSavedPlayersBanner() {
+    var players by remember { mutableStateOf<List<Triple<String, String, String>>>(emptyList()) }
+    var q by remember { mutableStateOf("") }
+    LaunchedEffect(Unit) {
+        try {
+            val map = linkedMapOf<String, Triple<String, String, String>>()
+            val db = targetDb()
+            fun addP(raw: String?, team: String, info: String = "Saved Player") {
+                val nm = raw?.substringBefore("|")?.substringBefore(":")?.substringBefore("(")?.replace("*", "")?.trim().orEmpty()
+                if (nm.isBlank() || nm.equals("Batter", true) || nm.equals("Batter 2", true) || nm.equals("Bowler", true)) return
+                val k = nm.lowercase()
+                if (map[k] == null || (map[k]?.third == "Saved Player" && info != "Saved Player")) map[k] = Triple(nm, team, info)
+            }
+            for (d in db.collection("live_matches").limit(150).get().await().documents) {
+                val h = d.getString("hostTeam") ?: "Team A"
+                val v = d.getString("visitorTeam") ?: "Team B"
+                val adm = d.getString("adminName")?.ifBlank { "Admin" } ?: "Admin"
+                addP(d.getString("strikerName"), "$h ($adm)")
+                addP(d.getString("nonStrikerName"), "$h ($adm)")
+                addP(d.getString("bowlerName"), "$v ($adm)")
+                (d.get("battingCardLines") as? List<*>)?.forEach { l ->
+                    val a = (l as? String)?.split("|") ?: return@forEach
+                    val st = if (a.size >= 6) "Bat: ${a}(${a}b) 4s:${a} 6s:${a}" else "Played in $h vs $v"
+                    addP(a.firstOrNull(), "$h ($adm)", st)
+                }
+                (d.get("bowlingCardLines") as? List<*>)?.forEach { l ->
+                    val a = (l as? String)?.split("|") ?: return@forEach
+                    val st = if (a.size >= 6) "Bowl: ${a}ov R:${a} W:${a}" else "Bowled in $h vs $v"
+                    addP(a.firstOrNull(), "$v ($adm)", st)
+                }
+            }
+            for (u in db.collection("users").limit(100).get().await().documents) {
+                val un = u.getString("displayName") ?: u.getString("name") ?: u.getString("email")?.substringBefore("@") ?: "Admin"
+                (u.get("savedTeams") as? List<*>)?.forEach { t ->
+                    val tm = t as? Map<*, *> ?: return@forEach
+                    val tn = (tm["name"] as? String) ?: "Saved Team"
+                    (tm["players"] as? List<*>)?.forEach { pl ->
+                        addP((pl as? Map<*, *>)?.get("name") as? String ?: (pl as? String), "$tn ($un)")
+                    }
+                }
+            }
+            players = map.values.toList()
+        } catch (_: Throwable) {}
+    }
+    if (players.isNotEmpty()) {
+        val shown = if (q.isBlank()) players else players.filter { it.first.contains(q, true) || it.second.contains(q, true) || it.third.contains(q, true) }
+        Card(Modifier.fillMaxWidth().padding(bottom = 12.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("All App Players & Career (${players.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                OutlinedTextField(value = q, onValueChange = { q = it }, placeholder = { Text("Search any player...") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                shown.take(100).forEach { (name, team, stats) ->
+                    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(name, fontWeight = FontWeight.Bold)
+                            Text(team, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                        }
+                        Text(stats, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    HorizontalDivider()
+                }
+            }
+        }
+    }
+}
+"""
 open(p, "w").write(s)
 
 p2 = "app/src/main/java/com/example/ui/screens/SpectatorPlayerCareerSheet.kt"
