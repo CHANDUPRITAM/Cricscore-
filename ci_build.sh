@@ -16,134 +16,180 @@ import re, glob
 
 p = "app/src/main/java/com/example/ui/screens/GlobalCloudExtras.kt"
 s = open(p).read()
-s = s.replace(".limit(150)", ".limit(500)")
-s = s.replace("if (h.isEmpty() && v.isEmpty()) continue", "val rawAll = d.data?.values?.joinToString(\" \") ?: \"\"")
-s = s.replace("it.admin.contains(search, true)", "it.admin.contains(search, true) || it.batLines.any { b -> b.contains(search, true) } || it.bowlLines.any { b -> b.contains(search, true) }")
-head, sep, _ = s.partition("fun AllAdminSavedPlayersBanner()")
-if sep:
-    body = """fun AllAdminSavedPlayersBanner() {
-    var players by remember { mutableStateOf<List<Triple<String, String, String>>>(emptyList()) }
-    var q by remember { mutableStateOf("") }
+
+# Replace GlobalCloudExtras with full-screen Scorecard navigation + full Player Career details + multi-collection scan
+new_extras = """package com.example.ui.screens
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.data.local.CricscoreDatabase
+import com.example.data.local.MatchEntity
+import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
+
+private const val DB_ID = "ai-studio-android-crickets-0d5211b4-9b9d-49a5-a2db-0e35a9cfd9f7"
+private fun targetDb(): FirebaseFirestore = FirebaseFirestore.getInstance(DB_ID)
+
+data class CompletedMatchItem(
+    val code: String,
+    val localId: Long = 0L,
+    val host: String,
+    val visitor: String,
+    val summary: String,
+    val admin: String,
+    val inn1: String,
+    val inn2: String,
+    val batLines: List<String> = emptyList(),
+    val bowlLines: List<String> = emptyList()
+)
+
+data class CloudPlayerCareer(
+    val name: String,
+    val teams: MutableSet<String> = linkedSetOf(),
+    var matches: Int = 0,
+    var runs: Int = 0,
+    var balls: Int = 0,
+    var fours: Int = 0,
+    var sixes: Int = 0,
+    var wickets: Int = 0,
+    var runsConceded: Int = 0,
+    val history: MutableList<String> = mutableListOf()
+)
+
+@Composable
+fun CompletedCloudMatchesTab(onOpenMatch: (String) -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var list by remember { mutableStateOf<List<CompletedMatchItem>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var search by remember { mutableStateOf("") }
+    var fallbackDialogMatch by remember { mutableStateOf<CompletedMatchItem?>(null) }
+
     LaunchedEffect(Unit) {
+        val merged = linkedMapOf<String, CompletedMatchItem>()
         try {
-            val map = linkedMapOf<String, Triple<String, String, String>>()
-            val db = targetDb()
-            fun addP(raw: String?, team: String, info: String = "Saved Player") {
-                val nm = raw?.substringBefore("|")?.substringBefore(":")?.substringBefore("(")?.replace("*", "")?.trim().orEmpty()
-                if (nm.isBlank() || nm.equals("Batter", true) || nm.equals("Batter 2", true) || nm.equals("Bowler", true)) return
-                val k = nm.lowercase()
-                val old = map.get(k)
-                if (old == null || (old.third == "Saved Player" && info != "Saved Player") || info.contains("W:5") || info.contains("W:4")) {
-                    map.put(k, Triple(nm, team, info))
+            val localMatches = withContext(Dispatchers.IO) {
+                CricscoreDatabase.getInstance(ctx.applicationContext).cricscoreDao().observeAllMatches().first()
+            }
+            for (m in localMatches) {
+                if (m.isCompleted || m.resultSummary.isNotBlank()) {
+                    val key = "local_${m.id}"
+                    merged[key] = CompletedMatchItem("LOCAL-${m.id}", m.id, m.hostTeam, m.visitorTeam, m.resultSummary.ifBlank { "Completed" }, "This Device", "", "")
                 }
             }
-            for (d in db.collection("live_matches").limit(500).get().await().documents) {
-                val h = d.getString("hostTeam") ?: "Team A"
-                val v = d.getString("visitorTeam") ?: "Team B"
-                val adm = d.getString("adminName")?.ifBlank { "Admin" } ?: "Admin"
-                addP(d.getString("strikerName"), "$h ($adm)")
-                addP(d.getString("nonStrikerName"), "$h ($adm)")
-                addP(d.getString("bowlerName"), "$v ($adm)")
-                (d.get("battingCardLines") as? List<*>)?.forEach { l ->
-                    val a = (l as? String)?.split("|") ?: return@forEach
-                    val st = if (a.size >= 6) "Bat: " + a.getOrElse(1){"0"} + "(" + a.getOrElse(2){"0"} + "b) 4s:" + a.getOrElse(3){"0"} + " 6s:" + a.getOrElse(4){"0"} else "Played in $h vs $v"
-                    addP(a.firstOrNull(), "$h ($adm)", st)
-                }
-                (d.get("bowlingCardLines") as? List<*>)?.forEach { l ->
-                    val a = (l as? String)?.split("|") ?: return@forEach
-                    val st = if (a.size >= 6) "Bowl: " + a.getOrElse(1){"0"} + "ov R:" + a.getOrElse(3){"0"} + " W:" + a.getOrElse(4){"0"} else "Bowled in $h vs $v"
-                    addP(a.firstOrNull(), "$v ($adm)", st)
-                }
-            }
-            for (u in db.collection("users").limit(200).get().await().documents) {
-                val un = u.getString("displayName") ?: u.getString("name") ?: u.getString("email")?.substringBefore("@") ?: "Admin"
-                (u.get("savedTeams") as? List<*>)?.forEach { t ->
-                    val tm = t as? Map<*, *> ?: return@forEach
-                    val tn = (tm.get("name") as? String) ?: "Saved Team"
-                    (tm.get("players") as? List<*>)?.forEach { pl ->
-                        addP((pl as? Map<*, *>)?.get("name") as? String ?: (pl as? String), "$tn ($un)")
-                    }
-                }
-            }
-            players = map.values.toList()
         } catch (_: Throwable) {}
+
+        val db = targetDb()
+        for (col in listOf("live_matches", "matches", "completed_matches")) {
+            try {
+                val snap = db.collection(col).limit(500).get().await()
+                for (d in snap.documents) {
+                    val h = (d.getString("hostTeam") ?: d.getString("teamA") ?: d.getString("team1") ?: "").trim()
+                    val v = (d.getString("visitorTeam") ?: d.getString("teamB") ?: d.getString("team2") ?: "").trim()
+                    val res = (d.getString("resultSummary") ?: d.getString("chaseSummary") ?: d.getString("statusText") ?: "").trim()
+                    val bat = (d.get("battingCardLines") as? List<*>)?.mapNotNull { it as? String }.orEmpty()
+                    val bowl = (d.get("bowlingCardLines") as? List<*>)?.mapNotNull { it as? String }.orEmpty()
+                    val key = "${col}_${d.id}"
+                    merged[key] = CompletedMatchItem(
+                        code = d.id,
+                        host = h.ifBlank { "Team A" },
+                        visitor = v.ifBlank { "Team B" },
+                        summary = res.ifBlank { "Completed Match" },
+                        admin = d.getString("adminName")?.ifBlank { "Admin" } ?: "Admin",
+                        inn1 = d.getString("innings1Summary") ?: "",
+                        inn2 = d.getString("innings2Summary") ?: "",
+                        batLines = bat,
+                        bowlLines = bowl
+                    )
+                }
+            } catch (_: Throwable) {}
+        }
+        list = merged.values.toList()
+        loading = false
     }
-    if (players.isNotEmpty()) {
-        val shown = if (q.isBlank()) players else players.filter { it.first.contains(q, true) || it.second.contains(q, true) || it.third.contains(q, true) }
-        Card(Modifier.fillMaxWidth().padding(bottom = 12.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("All App Players & Career (${players.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                OutlinedTextField(value = q, onValueChange = { q = it }, placeholder = { Text("Search any player (e.g. Sachidanand)...") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                shown.take(120).forEach { (name, team, stats) ->
-                    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(name, fontWeight = FontWeight.Bold)
-                            Text(team, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+
+    fallbackDialogMatch?.let { m ->
+        AlertDialog(
+            onDismissRequest = { fallbackDialogMatch = null },
+            title = { Text("${m.host} vs ${m.visitor} (${m.code})", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(m.summary, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                    Text("Admin: ${m.admin}", style = MaterialTheme.typography.labelMedium)
+                    if (m.inn1.isNotBlank()) Text("1st Innings: ${m.inn1}", style = MaterialTheme.typography.bodySmall)
+                    if (m.inn2.isNotBlank()) Text("2nd Innings: ${m.inn2}", style = MaterialTheme.typography.bodySmall)
+                    if (m.batLines.isNotEmpty()) {
+                        HorizontalDivider()
+                        Text("Batting Scorecard", fontWeight = FontWeight.Bold)
+                        m.batLines.forEach { line ->
+                            val p = line.split("|")
+                            val txt = if (p.size >= 6) "${p.getOrElse(0){""}}: ${p.getOrElse(1){"0"}}(${p.getOrElse(2){"0"}}) • 4s:${p.getOrElse(3){"0"}} 6s:${p.getOrElse(4){"0"}}" else line
+                            Text(txt, style = MaterialTheme.typography.bodySmall)
                         }
-                        Text(stats, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    HorizontalDivider()
+                    if (m.bowlLines.isNotEmpty()) {
+                        HorizontalDivider()
+                        Text("Bowling Scorecard", fontWeight = FontWeight.Bold)
+                        m.bowlLines.forEach { line ->
+                            val p = line.split("|")
+                            val txt = if (p.size >= 6) "${p.getOrElse(0){""}}: ${p.getOrElse(1){"0"}}ov • R:${p.getOrElse(3){"0"}} • W:${p.getOrElse(4){"0"}}" else line
+                            Text(txt, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
                 }
-            }
-        }
+            },
+            confirmButton = { TextButton(onClick = { fallbackDialogMatch = null }) { Text("Close") } }
+        )
     }
-}
-"""
-    open(p, "w").write(head + body)
 
-p2 = "app/src/main/java/com/example/ui/screens/LiveSpectatorScreen.kt"
-s2 = open(p2).read()
-pattern = r"Tab\(\s*selected\s*=\s*selectedTopTab\s*==\s*1,.*?Box\("
-replacement = """Tab(
-                selected = selectedTopTab == 1,
-                onClick = { selectedTopTab = 1 },
-                text = { Text("Completed", maxLines = 1, fontWeight = if (selectedTopTab == 1) FontWeight.Bold else FontWeight.Medium) }
-            )
-            Tab(
-                selected = selectedTopTab == 2,
-                onClick = { selectedTopTab = 2 },
-                text = {
-                    val countLabel = if (allSearchablePlayers.isNotEmpty()) " (${allSearchablePlayers.size})" else ""
-                    Text("Players$countLabel", maxLines = 1, fontWeight = if (selectedTopTab == 2) FontWeight.Bold else FontWeight.Medium)
-                }
+    val filtered = if (search.isBlank()) list else list.filter {
+        it.host.contains(search, true) || it.visitor.contains(search, true) || it.code.contains(search, true) ||
+        it.admin.contains(search, true) || it.summary.contains(search, true) ||
+        it.batLines.any { b -> b.contains(search, true) } || it.bowlLines.any { b -> b.contains(search, true) }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().widthIn(max = 680.dp),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            OutlinedTextField(
+                value = search,
+                onValueChange = { search = it },
+                placeholder = { Text("Search match, team, player (e.g. Hariom, Sachin)...") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
             )
         }
-
-        Box("""
-s2 = re.sub(pattern, replacement, s2, count=1, flags=re.DOTALL)
-s2 = s2.replace("selectedTopTab == 1", "selectedTopTab == 2").replace("onClick = { selectedTopTab = 1 }", "onClick = { selectedTopTab = 2 }")
-s2 = s2.replace("selected = selectedTopTab == 2,\n                onClick = { selectedTopTab = 2 },\n                text = { Text(\"Completed\"", "selected = selectedTopTab == 1,\n                onClick = { selectedTopTab = 1 },\n                text = { Text(\"Completed\"")
-if "CompletedCloudMatchesTab" not in s2:
-    s2 = s2.replace("if (selectedTopTab == 0) {", "if (selectedTopTab == 1) { CompletedCloudMatchesTab(onOpenMatch = { viewModel.watchMatchByCode(it) }) } else if (selectedTopTab == 0) {", 1)
-open(p2, "w").write(s2)
-
-# Directly inject AllAdminSavedPlayersBanner right above "All Players Career" card and fix image loading in crop dialog
-for path in glob.glob("app/src/main/java/**/*.kt", recursive=True):
-    txt = open(path).read()
-    changed = False
-    if "\"All Players Career\"" in txt and "AllAdminSavedPlayersBanner" not in txt:
-        idx = txt.find("\"All Players Career\"")
-        card_idx = txt.rfind("Card(", 0, idx)
-        if card_idx != -1:
-            txt = txt[:card_idx] + "AllAdminSavedPlayersBanner()\n                " + txt[card_idx:]
-            changed = True
-    if "Could not load selected image" in txt:
-        txt = re.sub(
-            r"context\.contentResolver\.openInputStream\(([^)]+)\)",
-            r"(runCatching { context.contentResolver.openInputStream(\1) }.getOrNull() ?: runCatching { context.contentResolver.openAssetFileDescriptor(\1, \"r\")?.createInputStream() }.getOrNull() ?: runCatching { java.io.File(\1.path ?: \"\").inputStream() }.getOrNull())",
-            txt
-        )
-        txt = re.sub(
-            r"ImageDecoder\.createSource\(context\.contentResolver,\s*([^)]+)\)",
-            r"ImageDecoder.createSource(runCatching { java.io.File.createTempFile(\"crp\", \".jpg\", context.cacheDir).also { tf -> context.contentResolver.openInputStream(\1)?.use { i -> tf.outputStream().use { o -> i.copyTo(o) } } } }.getOrElse { java.io.File(\1.path ?: \"\") })",
-            txt
-        )
-        changed = True
-    if changed:
-        open(path, "w").write(txt)
-'
-
-sed -i "s/versionName = \".*\"/versionName = \"v1.0.$RUN_NUM\"/" app/build.gradle.kts
-sed -i "s/versionCode = [0-9]*/versionCode = $RUN_NUM/" app/build.gradle.kts
-gradle assembleDebug
-cp app/build/outputs/apk/debug/app-debug.apk Cricscore.apk
+        if (loading) {
+            item { CircularProgressIndicator() }
+        } else if (filtered.isEmpty()) {
+            item { Text("No completed matches found.") }
+        } else {
+            items(filtered, key = { "${it.code}_${it.localId}_${it.host}_${it.visitor}" }) { m ->
+                Card(
+                    modifier = Modifier.fillMaxWidth().clickable {
+                        scope.launch {
+                            try {
+                                val dao = CricscoreDatabase.getInstance(ctx.applicationContext).cricscoreDao()
+                                var targetId = m.localId
+                                if (targetId == 0L) {
+                                    val existing = withContext(Dispatchers.IO) { dao.observeAllMatches().first() }
+                                        .firstOrNull { it.hostTeam.equals(m.host, true) && it.visitorTeam.equals(m.visitor, true) && it.resultSummary == m.summary }
+                                    targetId = existing?.id ?: withContext(Dispatchers.IO) {
