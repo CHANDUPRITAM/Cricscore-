@@ -11,13 +11,9 @@ python3 -c 'import json; cid="placeholder_client_id"; data=json.load(open("app/g
 grep -q "com.startapp:inapp-sdk" app/build.gradle.kts || sed -i 's/dependencies {/dependencies {\n    implementation("com.startapp:inapp-sdk:5.1.0")/' app/build.gradle.kts
 grep -q "com.startapp.sdk.APPLICATION_ID" app/src/main/AndroidManifest.xml || sed -i 's|</application>|        <meta-data android:name="com.startapp.sdk.APPLICATION_ID" android:value="210732074" />\n    </application>|' app/src/main/AndroidManifest.xml
 
-python3 -c '
+python3 << 'EOF'
 import re, glob
 
-p = "app/src/main/java/com/example/ui/screens/GlobalCloudExtras.kt"
-s = open(p).read()
-
-# Replace GlobalCloudExtras with full-screen Scorecard navigation + full Player Career details + multi-collection scan
 new_extras = """package com.example.ui.screens
 
 import androidx.compose.foundation.clickable
@@ -88,8 +84,7 @@ fun CompletedCloudMatchesTab(onOpenMatch: (String) -> Unit) {
             }
             for (m in localMatches) {
                 if (m.isCompleted || m.resultSummary.isNotBlank()) {
-                    val key = "local_${m.id}"
-                    merged[key] = CompletedMatchItem("LOCAL-${m.id}", m.id, m.hostTeam, m.visitorTeam, m.resultSummary.ifBlank { "Completed" }, "This Device", "", "")
+                    merged.put("local_${m.id}", CompletedMatchItem("LOCAL-${m.id}", m.id, m.hostTeam, m.visitorTeam, m.resultSummary.ifBlank { "Completed" }, "This Device", "", ""))
                 }
             }
         } catch (_: Throwable) {}
@@ -104,8 +99,7 @@ fun CompletedCloudMatchesTab(onOpenMatch: (String) -> Unit) {
                     val res = (d.getString("resultSummary") ?: d.getString("chaseSummary") ?: d.getString("statusText") ?: "").trim()
                     val bat = (d.get("battingCardLines") as? List<*>)?.mapNotNull { it as? String }.orEmpty()
                     val bowl = (d.get("bowlingCardLines") as? List<*>)?.mapNotNull { it as? String }.orEmpty()
-                    val key = "${col}_${d.id}"
-                    merged[key] = CompletedMatchItem(
+                    merged.put("${col}_${d.id}", CompletedMatchItem(
                         code = d.id,
                         host = h.ifBlank { "Team A" },
                         visitor = v.ifBlank { "Team B" },
@@ -115,7 +109,7 @@ fun CompletedCloudMatchesTab(onOpenMatch: (String) -> Unit) {
                         inn2 = d.getString("innings2Summary") ?: "",
                         batLines = bat,
                         bowlLines = bowl
-                    )
+                    ))
                 }
             } catch (_: Throwable) {}
         }
@@ -138,7 +132,7 @@ fun CompletedCloudMatchesTab(onOpenMatch: (String) -> Unit) {
                         Text("Batting Scorecard", fontWeight = FontWeight.Bold)
                         m.batLines.forEach { line ->
                             val p = line.split("|")
-                            val txt = if (p.size >= 6) "${p.getOrElse(0){""}}: ${p.getOrElse(1){"0"}}(${p.getOrElse(2){"0"}}) • 4s:${p.getOrElse(3){"0"}} 6s:${p.getOrElse(4){"0"}}" else line
+                            val txt = if (p.size >= 6) p.getOrElse(0){""} + ": " + p.getOrElse(1){"0"} + "(" + p.getOrElse(2){"0"} + ") • 4s:" + p.getOrElse(3){"0"} + " 6s:" + p.getOrElse(4){"0"} else line
                             Text(txt, style = MaterialTheme.typography.bodySmall)
                         }
                     }
@@ -147,7 +141,7 @@ fun CompletedCloudMatchesTab(onOpenMatch: (String) -> Unit) {
                         Text("Bowling Scorecard", fontWeight = FontWeight.Bold)
                         m.bowlLines.forEach { line ->
                             val p = line.split("|")
-                            val txt = if (p.size >= 6) "${p.getOrElse(0){""}}: ${p.getOrElse(1){"0"}}ov • R:${p.getOrElse(3){"0"}} • W:${p.getOrElse(4){"0"}}" else line
+                            val txt = if (p.size >= 6) p.getOrElse(0){""} + ": " + p.getOrElse(1){"0"} + "ov • R:" + p.getOrElse(3){"0"} + " • W:" + p.getOrElse(4){"0"} else line
                             Text(txt, style = MaterialTheme.typography.bodySmall)
                         }
                     }
@@ -172,7 +166,7 @@ fun CompletedCloudMatchesTab(onOpenMatch: (String) -> Unit) {
             OutlinedTextField(
                 value = search,
                 onValueChange = { search = it },
-                placeholder = { Text("Search match, team, player (e.g. Hariom, Sachin)...") },
+                placeholder = { Text("Search match, team, player (e.g. Virat Kohli)...") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -193,3 +187,7 @@ fun CompletedCloudMatchesTab(onOpenMatch: (String) -> Unit) {
                                     val existing = withContext(Dispatchers.IO) { dao.observeAllMatches().first() }
                                         .firstOrNull { it.hostTeam.equals(m.host, true) && it.visitorTeam.equals(m.visitor, true) && it.resultSummary == m.summary }
                                     targetId = existing?.id ?: withContext(Dispatchers.IO) {
+                                        dao.insertMatch(
+                                            MatchEntity(
+                                                hostTeam = m.host,
+                                                visitorTeam = m.visitor,
