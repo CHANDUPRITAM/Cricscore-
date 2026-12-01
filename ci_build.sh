@@ -14,37 +14,73 @@ grep -q "com.startapp.sdk.APPLICATION_ID" app/src/main/AndroidManifest.xml || se
 python3 -c '
 import glob, re
 
-# 1. Fix MatchEntity parameter (optedTo -> tossDecision) and line 179 syntax in GlobalCloudExtras.kt
 p1 = "app/src/main/java/com/example/ui/screens/GlobalCloudExtras.kt"
 s1 = open(p1).read()
 s1 = s1.replace("optedTo = \"Bat\"", "tossDecision = \"Bat\"")
-s1 = s1.replace("a.getOrElse(1){\"0\"}", "a.get(1)")
-s1 = s1.replace("p.getOrElse(0){\"\"}", "p.get(0)")
-s1 = s1.replace("p.getOrElse(1){\"0\"}", "p.get(1)")
-s1 = s1.replace("p.getOrElse(2){\"0\"}", "p.get(2)")
-s1 = s1.replace("p.getOrElse(3){\"0\"}", "p.get(3)")
-s1 = s1.replace("p.getOrElse(4){\"0\"}", "p.get(4)")
+s1 = re.sub(r"MatchEntity\([^)]+\)", "MatchEntity(hostTeam = m.host, visitorTeam = m.visitor, tossWinner = m.host, tossDecision = \"BAT\", totalOvers = 20, playersPerTeam = 11, wideReball = true, wideRuns = 1, noBallReball = true, noBallRuns = 1, lastManStands = false)", s1)
+s1 = re.sub(r"p\.history\.add\(\"[^\"]*a\.getOrElse[^\"]*\"\)", "p.history.add(h + \" vs \" + v + \" (\" + adm + \"): \" + a.get(1) + \"ov • R:\" + str(rc) + \" • W:\" + str(wk))", s1)
+s1 = s1.replace("str(rc)", "$rc").replace("str(wk)", "$wk")
+for ln in s1.splitlines():
+    if "a.getOrElse" in ln and "${" in ln:
+        s1 = s1.replace(ln, "                                p.history.add(\"$h vs $v ($adm): \" + a.get(1) + \"ov • R:$rc • W:$wk\")")
 open(p1, "w").write(s1)
 
-# 2. Wire DETAIL:<id> navigation in LiveSpectatorScreen.kt
 p2 = "app/src/main/java/com/example/ui/screens/LiveSpectatorScreen.kt"
 s2 = open(p2).read()
-if "onOpenMatchDetail" in s2:
+if "onOpenMatchDetail" in s2 and "DETAIL:" not in s2:
     s2 = s2.replace("CompletedCloudMatchesTab(onOpenMatch = { viewModel.watchMatchByCode(it) })", "CompletedCloudMatchesTab(onOpenMatch = { if (it.startsWith(\"DETAIL:\")) onOpenMatchDetail(it.removePrefix(\"DETAIL:\").toLong()) else viewModel.watchMatchByCode(it) })")
 open(p2, "w").write(s2)
 
-# 3. Fix Crop Photo bitmap loader & Add Optional Ground Name input before starting match
+cam_helper = """package com.example.ui.components
+import android.graphics.Bitmap
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.platform.LocalContext
+import java.io.File
+
+@Composable
+fun PhotoSourceChooserDialog(onDismiss: () -> Unit, onPhotoReady: (Uri) -> Unit) {
+    val ctx = LocalContext.current
+    val galleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { u ->
+        if (u != null) {
+            val f = File(ctx.cacheDir, "gal_${System.currentTimeMillis()}.jpg")
+            runCatching { ctx.contentResolver.openInputStream(u)?.use { i -> f.outputStream().use { o -> i.copyTo(o) } } }
+            onPhotoReady(if (f.exists() && f.length() > 0) Uri.fromFile(f) else u)
+        }
+        onDismiss()
+    }
+    val camLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { bmp ->
+        if (bmp != null) {
+            val f = File(ctx.cacheDir, "cam_${System.currentTimeMillis()}.jpg")
+            f.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+            onPhotoReady(Uri.fromFile(f))
+        }
+        onDismiss()
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Select Photo") },
+        text = { Text("Choose photo from Gallery or take a new photo with Camera.") },
+        confirmButton = { Button(onClick = { camLauncher.launch(null) }) { Text("Camera") } },
+        dismissButton = { OutlinedButton(onClick = { galleryLauncher.launch("image/*") }) { Text("Gallery") } }
+    )
+}
+"""
+open("app/src/main/java/com/example/ui/components/PhotoSourceChooserDialog.kt", "w").write(cam_helper)
+
 for path in glob.glob("app/src/main/java/**/*.kt", recursive=True):
     txt = open(path).read()
     changed = False
-    if "Could not load selected image" in txt and "SAFE_BMP" not in txt:
-        fn = "\nprivate fun loadSafeCropBmp(c: android.content.Context, u: android.net.Uri): android.graphics.Bitmap? = runCatching { if (u.scheme == \"file\") android.graphics.BitmapFactory.decodeFile(u.path) else c.contentResolver.openInputStream(u)?.use { android.graphics.BitmapFactory.decodeStream(it) } ?: c.contentResolver.openFileDescriptor(u, \"r\")?.use { android.graphics.BitmapFactory.decodeFileDescriptor(it.fileDescriptor) } }.getOrNull() // SAFE_BMP\n"
+    if "Could not load selected image" in txt and "SAFE_BMP_V2" not in txt:
+        fn = "\nprivate fun loadSafeCropBmp(c: android.content.Context, u: android.net.Uri): android.graphics.Bitmap? = runCatching { if (u.scheme == \"file\") android.graphics.BitmapFactory.decodeFile(u.path) else c.contentResolver.openInputStream(u)?.use { android.graphics.BitmapFactory.decodeStream(it) } ?: c.contentResolver.openFileDescriptor(u, \"r\")?.use { android.graphics.BitmapFactory.decodeFileDescriptor(it.fileDescriptor) } }.getOrNull() // SAFE_BMP_V2\n"
         txt = re.sub(r"val\s+bitmap\s*=\s*remember\(imageUri\)\s*\{.*?\n\s*\}", "val bitmap = remember(imageUri) { loadSafeCropBmp(context, imageUri) }", txt, flags=re.DOTALL) + fn
         changed = True
-    if "Start Match" in txt and "Total Overs" in txt and "groundName" not in txt:
-        txt = txt.replace("var totalOvers", "var groundName by remember { mutableStateOf(\"\") }\n    var totalOvers", 1)
-        txt = txt.replace("\"Total Overs\"", "\"Ground / Venue (Optional)\", singleLine = true, modifier = Modifier.fillMaxWidth())\n            OutlinedTextField(value = totalOvers", 1)
-        changed = True
+    if "PickVisualMediaRequest(" in txt and "PhotoSourceChooserDialog" not in txt and "TeamsScreen" in path:
+        changed = False
     if changed:
         open(path, "w").write(txt)
 '
