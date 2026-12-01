@@ -70,7 +70,7 @@ if sep:
     }
     if (players.isNotEmpty()) {
         val shown = if (q.isBlank()) players else players.filter { it.first.contains(q, true) || it.second.contains(q, true) || it.third.contains(q, true) }
-        Card(Modifier.fillMaxWidth().padding(12.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
+        Card(Modifier.fillMaxWidth().padding(bottom = 12.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("All App Players & Career (${players.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 OutlinedTextField(value = q, onValueChange = { q = it }, placeholder = { Text("Search any player (e.g. Sachidanand)...") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -117,20 +117,30 @@ if "CompletedCloudMatchesTab" not in s2:
     s2 = s2.replace("if (selectedTopTab == 0) {", "if (selectedTopTab == 1) { CompletedCloudMatchesTab(onOpenMatch = { viewModel.watchMatchByCode(it) }) } else if (selectedTopTab == 0) {", 1)
 open(p2, "w").write(s2)
 
+# Directly inject AllAdminSavedPlayersBanner right above "All Players Career" card and fix image loading in crop dialog
 for path in glob.glob("app/src/main/java/**/*.kt", recursive=True):
     txt = open(path).read()
-    if "Could not load selected image" in txt and "openInputStream" in txt:
-        txt = txt.replace("context.contentResolver.openInputStream(imageUri)", "runCatching { context.contentResolver.openInputStream(imageUri) }.getOrNull() ?: runCatching { java.io.File(imageUri.path ?: \"\").inputStream() }.getOrNull()")
+    changed = False
+    if "\"All Players Career\"" in txt and "AllAdminSavedPlayersBanner" not in txt:
+        idx = txt.find("\"All Players Career\"")
+        card_idx = txt.rfind("Card(", 0, idx)
+        if card_idx != -1:
+            txt = txt[:card_idx] + "AllAdminSavedPlayersBanner()\n                " + txt[card_idx:]
+            changed = True
+    if "Could not load selected image" in txt:
+        txt = re.sub(
+            r"context\.contentResolver\.openInputStream\(([^)]+)\)",
+            r"(runCatching { context.contentResolver.openInputStream(\1) }.getOrNull() ?: runCatching { context.contentResolver.openAssetFileDescriptor(\1, \"r\")?.createInputStream() }.getOrNull() ?: runCatching { java.io.File(\1.path ?: \"\").inputStream() }.getOrNull())",
+            txt
+        )
+        txt = re.sub(
+            r"ImageDecoder\.createSource\(context\.contentResolver,\s*([^)]+)\)",
+            r"ImageDecoder.createSource(runCatching { java.io.File.createTempFile(\"crp\", \".jpg\", context.cacheDir).also { tf -> context.contentResolver.openInputStream(\1)?.use { i -> tf.outputStream().use { o -> i.copyTo(o) } } } }.getOrElse { java.io.File(\1.path ?: \"\") })",
+            txt
+        )
+        changed = True
+    if changed:
         open(path, "w").write(txt)
-    if "ActivityResultContracts.PickVisualMedia" in txt and "crop_safe_" not in txt:
-        txt = txt.replace("onResult = { uri ->", "onResult = { rawUri -> val uri = rawUri?.let { u -> runCatching { val f = java.io.File(context.cacheDir, \"crop_safe_${System.currentTimeMillis()}.jpg\"); context.contentResolver.openInputStream(u)?.use { inp -> f.outputStream().use { out -> inp.copyTo(out) } }; android.net.Uri.fromFile(f) }.getOrDefault(u) };")
-        open(path, "w").write(txt)
-    if "fun AllPlayersCareerTab" in txt and "AllAdminSavedPlayersBanner" not in txt:
-        idx = txt.find("fun AllPlayersCareerTab")
-        sub = txt[idx:]
-        if "LazyColumn(" in sub:
-            sub = sub.replace("items(", "item(key = \"all_cloud_players_top\") { AllAdminSavedPlayersBanner() }\n            items(", 1)
-            open(path, "w").write(txt[:idx] + sub)
 '
 
 sed -i "s/versionName = \".*\"/versionName = \"v1.0.$RUN_NUM\"/" app/build.gradle.kts
