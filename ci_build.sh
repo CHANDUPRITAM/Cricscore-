@@ -13,17 +13,39 @@ grep -q "com.startapp.sdk.APPLICATION_ID" app/src/main/AndroidManifest.xml || se
 
 python3 -c '
 import glob, re
+
+# 1. Fix MatchEntity parameter (optedTo -> tossDecision) and line 179 syntax in GlobalCloudExtras.kt
+p1 = "app/src/main/java/com/example/ui/screens/GlobalCloudExtras.kt"
+s1 = open(p1).read()
+s1 = s1.replace("optedTo = \"Bat\"", "tossDecision = \"Bat\"")
+s1 = s1.replace("a.getOrElse(1){\"0\"}", "a.get(1)")
+s1 = s1.replace("p.getOrElse(0){\"\"}", "p.get(0)")
+s1 = s1.replace("p.getOrElse(1){\"0\"}", "p.get(1)")
+s1 = s1.replace("p.getOrElse(2){\"0\"}", "p.get(2)")
+s1 = s1.replace("p.getOrElse(3){\"0\"}", "p.get(3)")
+s1 = s1.replace("p.getOrElse(4){\"0\"}", "p.get(4)")
+open(p1, "w").write(s1)
+
+# 2. Wire DETAIL:<id> navigation in LiveSpectatorScreen.kt
 p2 = "app/src/main/java/com/example/ui/screens/LiveSpectatorScreen.kt"
 s2 = open(p2).read()
 if "onOpenMatchDetail" in s2:
     s2 = s2.replace("CompletedCloudMatchesTab(onOpenMatch = { viewModel.watchMatchByCode(it) })", "CompletedCloudMatchesTab(onOpenMatch = { if (it.startsWith(\"DETAIL:\")) onOpenMatchDetail(it.removePrefix(\"DETAIL:\").toLong()) else viewModel.watchMatchByCode(it) })")
 open(p2, "w").write(s2)
 
+# 3. Fix Crop Photo bitmap loader & Add Optional Ground Name input before starting match
 for path in glob.glob("app/src/main/java/**/*.kt", recursive=True):
     txt = open(path).read()
+    changed = False
     if "Could not load selected image" in txt and "SAFE_BMP" not in txt:
         fn = "\nprivate fun loadSafeCropBmp(c: android.content.Context, u: android.net.Uri): android.graphics.Bitmap? = runCatching { if (u.scheme == \"file\") android.graphics.BitmapFactory.decodeFile(u.path) else c.contentResolver.openInputStream(u)?.use { android.graphics.BitmapFactory.decodeStream(it) } ?: c.contentResolver.openFileDescriptor(u, \"r\")?.use { android.graphics.BitmapFactory.decodeFileDescriptor(it.fileDescriptor) } }.getOrNull() // SAFE_BMP\n"
         txt = re.sub(r"val\s+bitmap\s*=\s*remember\(imageUri\)\s*\{.*?\n\s*\}", "val bitmap = remember(imageUri) { loadSafeCropBmp(context, imageUri) }", txt, flags=re.DOTALL) + fn
+        changed = True
+    if "Start Match" in txt and "Total Overs" in txt and "groundName" not in txt:
+        txt = txt.replace("var totalOvers", "var groundName by remember { mutableStateOf(\"\") }\n    var totalOvers", 1)
+        txt = txt.replace("\"Total Overs\"", "\"Ground / Venue (Optional)\", singleLine = true, modifier = Modifier.fillMaxWidth())\n            OutlinedTextField(value = totalOvers", 1)
+        changed = True
+    if changed:
         open(path, "w").write(txt)
 '
 
