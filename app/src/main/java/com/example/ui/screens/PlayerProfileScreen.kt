@@ -1,335 +1,543 @@
-package com.example.ui.components
+package com.example.ui.screens
 
-import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.ImageDecoder
-import android.graphics.Matrix
-import android.media.ExifInterface
 import android.net.Uri
-import android.os.Build
-import android.util.Base64
-import android.util.Log
-import android.util.LruCache
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
-import java.io.File
-import kotlin.math.max
-import kotlin.math.min
-import kotlin.math.roundToInt
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SportsCricket
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.domain.PlayerCareerStats
+import com.example.domain.PlayerMatchPerformance
+import com.example.ui.components.CirclePhotoCropDialog
+import com.example.ui.components.EditableProfileAvatar
+import com.example.ui.components.MadeByFooter
+import com.example.ui.components.ProfilePhotoUtils
+import com.example.ui.components.TeamBadgeAvatar
+import com.example.ui.components.WagonWheelViewerCard
+import com.example.ui.components.formatMatchDate
+import com.example.ui.components.sharePlayerCareer
+import com.example.ui.theme.LocalCricketColors
+import com.example.ui.theme.ScoreboardMediumStyle
+import com.example.ui.theme.TabularStatStyle
+import kotlinx.coroutines.launch
 
-object ProfilePhotoUtils {
-    // <= 18 KB raw JPEG (~24 KB Base64) keeps Firestore avatar & team sync instant
-    const val MAX_BASE64_LENGTH = 26_000
-    private const val MAX_RAW_JPEG_BYTES = 18 * 1024
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PlayerProfileScreen(
+    playerName: String,
+    role: String,
+    teamName: String,
+    stats: PlayerCareerStats?,
+    onNavigateBack: () -> Unit,
+    onOpenMatchScorecard: (Long) -> Unit,
+    photoBase64: String = "",
+    onUpdatePhoto: ((String) -> Unit)? = null
+) {
+    val context = LocalContext.current
+    val cricColors = LocalCricketColors.current
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+    var pendingCropUri by remember { mutableStateOf<Uri?>(null) }
 
-    private val bitmapCache = object : LruCache<String, ImageBitmap>(120) {}
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null && onUpdatePhoto != null) {
+            pendingCropUri = uri
+        }
+    }
 
-    private const val TAG = "ProfilePhotoUtils"
-
-    /**
-     * Loads a picked image safely. Steps:
-     * 1) Copy the picked content:// image into app cache (so it can be read many times, even if
-     *    the temporary picker permission is flaky on some phones).
-     * 2) Decode with BitmapFactory (sampled + EXIF rotation).
-     * 3) If that fails (HEIC/HEIF/AVIF etc.), fall back to ImageDecoder on Android 9+.
-     * Never throws: returns null only if every method fails (reason is written to Logcat).
-     */
-    suspend fun loadPreviewBitmap(
-        context: Context,
-        uri: Uri,
-        maxDimPx: Int = 1080
-    ): Bitmap? = withContext(Dispatchers.IO) {
-        val appContext = context.applicationContext
-        val tempFile = copyUriToTempFile(appContext, uri)
-        try {
-            val viaFactory = if (tempFile != null) {
-                runCatching { decodeFileSampled(tempFile, maxDimPx) }
-                    .onFailure { Log.w(TAG, "BitmapFactory file decode failed", it) }
-                    .getOrNull()
-            } else {
-                runCatching { decodeUriSampled(appContext, uri, maxDimPx) }
-                    .onFailure { Log.w(TAG, "BitmapFactory uri decode failed", it) }
-                    .getOrNull()
+    pendingCropUri?.let { cropUri ->
+        CirclePhotoCropDialog(
+            imageUri = cropUri,
+            title = "Crop Profile Photo",
+            onDismiss = { pendingCropUri = null },
+            onCropped = { compressed ->
+                pendingCropUri = null
+                onUpdatePhoto?.invoke(compressed)
+                scope.launch {
+                    snackbarHostState.showSnackbar("Profile photo saved (${ProfilePhotoUtils.estimateKb(compressed)} KB)")
+                }
             }
-            if (viaFactory != null) return@withContext viaFactory
-
-            val viaDecoder = decodeWithImageDecoder(appContext, tempFile, uri, maxDimPx)
-            if (viaDecoder == null) {
-                Log.w(TAG, "All decoders failed for uri=$uri")
-            }
-            viaDecoder
-        } finally {
-            tempFile?.delete()
-        }
+        )
     }
 
-    private fun copyUriToTempFile(context: Context, uri: Uri): File? {
-        return runCatching {
-            val file = File(context.cacheDir, "pick_${System.nanoTime()}.img")
-            val copied = context.contentResolver.openInputStream(uri)?.use { input ->
-                file.outputStream().use { output -> input.copyTo(output) }
-                true
-            } ?: false
-            if (copied && file.length() > 0L) {
-                file
-            } else {
-                file.delete()
-                null
-            }
-        }.onFailure { Log.w(TAG, "Could not copy picked image", it) }.getOrNull()
-    }
-
-    private fun calcSampleSize(srcW: Int, srcH: Int, maxDimPx: Int): Int {
-        var sampleSize = 1
-        while (srcW / sampleSize > maxDimPx || srcH / sampleSize > maxDimPx) {
-            sampleSize *= 2
-        }
-        return sampleSize
-    }
-
-    private fun decodeFileSampled(file: File, maxDimPx: Int): Bitmap? {
-        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(file.absolutePath, boundsOpts)
-        if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return null
-
-        val decodeOpts = BitmapFactory.Options().apply {
-            inSampleSize = calcSampleSize(boundsOpts.outWidth, boundsOpts.outHeight, maxDimPx)
-            inPreferredConfig = Bitmap.Config.ARGB_8888
-        }
-        val sampled = BitmapFactory.decodeFile(file.absolutePath, decodeOpts) ?: return null
-
-        val orientation = runCatching {
-            ExifInterface(file.absolutePath).getAttributeInt(
-                ExifInterface.TAG_ORIENTATION,
-                ExifInterface.ORIENTATION_NORMAL
-            )
-        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
-
-        val rotated = applyExifOrientation(sampled, orientation)
-        if (rotated !== sampled) {
-            sampled.recycle()
-        }
-        return rotated
-    }
-
-    private fun decodeUriSampled(context: Context, uri: Uri, maxDimPx: Int): Bitmap? {
-        val resolver = context.contentResolver
-        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        resolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, boundsOpts)
-        } ?: return null
-        if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return null
-
-        val decodeOpts = BitmapFactory.Options().apply {
-            inSampleSize = calcSampleSize(boundsOpts.outWidth, boundsOpts.outHeight, maxDimPx)
-            inPreferredConfig = Bitmap.Config.ARGB_8888
-        }
-        val sampled = resolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, decodeOpts)
-        } ?: return null
-
-        val orientation = runCatching {
-            resolver.openInputStream(uri)?.use { stream ->
-                ExifInterface(stream).getAttributeInt(
-                    ExifInterface.TAG_ORIENTATION,
-                    ExifInterface.ORIENTATION_NORMAL
+    Scaffold(
+        contentWindowInsets = WindowInsets.safeDrawing,
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+        topBar = {
+            TopAppBar(
+                title = { Text("Player Career Stats", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)) },
+                navigationIcon = {
+                    IconButton(onClick = onNavigateBack, modifier = Modifier.testTag("player_profile_back_btn")) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                actions = {
+                    if (stats != null) {
+                        IconButton(
+                            onClick = { sharePlayerCareer(context, stats) },
+                            modifier = Modifier.testTag("share_player_career_btn")
+                        ) {
+                            Icon(Icons.Default.Share, contentDescription = "Share career stats")
+                        }
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = cricColors.headerGradientStart,
+                    titleContentColor = Color.White,
+                    navigationIconContentColor = Color.White,
+                    actionIconContentColor = Color.White
                 )
-            } ?: ExifInterface.ORIENTATION_NORMAL
-        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
-
-        val rotated = applyExifOrientation(sampled, orientation)
-        if (rotated !== sampled) {
-            sampled.recycle()
+            )
+        },
+        bottomBar = {
+            MadeByFooter(includeNavBarPadding = true)
         }
-        return rotated
-    }
+    ) { padding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 680.dp),
+                contentPadding = PaddingValues(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                // Hero Gradient Player Header
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(cricColors.headerGradientStart, cricColors.headerGradientEnd)
+                                )
+                            )
+                            .padding(horizontal = 18.dp, vertical = 20.dp)
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                if (onUpdatePhoto != null) {
+                                    EditableProfileAvatar(
+                                        label = playerName,
+                                        photoBase64 = photoBase64,
+                                        isCompressing = false,
+                                        containerColor = Color.White.copy(alpha = 0.2f),
+                                        contentColor = Color.White,
+                                        size = 64.dp,
+                                        onClick = {
+                                            photoPickerLauncher.launch(
+                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("player_profile_avatar_btn")
+                                    )
+                                } else {
+                                    TeamBadgeAvatar(
+                                        teamName = playerName,
+                                        photoBase64 = photoBase64,
+                                        containerColor = Color.White.copy(alpha = 0.2f),
+                                        contentColor = Color.White,
+                                        size = 62.dp
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = playerName,
+                                        style = MaterialTheme.typography.headlineSmall.copy(
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = Color.White.copy(alpha = 0.18f)
+                                        ) {
+                                            Text(
+                                                text = role,
+                                                color = Color.White,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = Color(0x38FDE68A)
+                                        ) {
+                                            Text(
+                                                text = stats?.teamName ?: teamName,
+                                                color = Color(0xFFFEF3C7),
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
 
-    private fun decodeWithImageDecoder(
-        context: Context,
-        file: File?,
-        uri: Uri,
-        maxDimPx: Int
-    ): Bitmap? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null
-        return runCatching {
-            val source = if (file != null) {
-                ImageDecoder.createSource(file)
-            } else {
-                ImageDecoder.createSource(context.contentResolver, uri)
-            }
-            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                val w = info.size.width
-                val h = info.size.height
-                val largest = max(w, h)
-                if (largest > maxDimPx) {
-                    val scale = maxDimPx.toFloat() / largest.toFloat()
-                    decoder.setTargetSize(
-                        max(1, (w * scale).roundToInt()),
-                        max(1, (h * scale).roundToInt())
-                    )
+                            // 4 Hero Career Highlights
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                HeroStatChip("MATCHES", "${stats?.matchesPlayed ?: 0}", Modifier.weight(1f))
+                                HeroStatChip("RUNS", "${stats?.runsScored ?: 0}", Modifier.weight(1f))
+                                HeroStatChip("WICKETS", "${stats?.wicketsTaken ?: 0}", Modifier.weight(1f))
+                                HeroStatChip(
+                                    "BEST",
+                                    if (stats != null && stats.highestScore > 0) "${stats.highestScore}${if (stats.highestNotOut) "*" else ""}" else "-",
+                                    Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
                 }
-            }
-        }.onFailure { Log.w(TAG, "ImageDecoder fallback failed", it) }.getOrNull()
-    }
 
-    suspend fun cropAndCompressBitmapToBase64(
-        bitmap: Bitmap,
-        viewportSizePx: Float,
-        zoom: Float,
-        panX: Float,
-        panY: Float,
-        targetSizePx: Int = 160
-    ): String? = withContext(Dispatchers.IO) {
-        if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return@withContext null
-
-        val bmpW = bitmap.width.toFloat()
-        val bmpH = bitmap.height.toFloat()
-        val effectiveViewport = if (viewportSizePx > 0f) viewportSizePx else min(bmpW, bmpH)
-        val baseScale = max(effectiveViewport / bmpW, effectiveViewport / bmpH)
-        val totalScale = baseScale * zoom.coerceIn(1f, 4f)
-        val maxPanX = max(0f, (bmpW * totalScale - effectiveViewport) / 2f)
-        val maxPanY = max(0f, (bmpH * totalScale - effectiveViewport) / 2f)
-        val clampedX = panX.coerceIn(-maxPanX, maxPanX)
-        val clampedY = panY.coerceIn(-maxPanY, maxPanY)
-
-        val imgLeft = (effectiveViewport - bmpW * totalScale) / 2f + clampedX
-        val imgTop = (effectiveViewport - bmpH * totalScale) / 2f + clampedY
-
-        val cropLeft = ((0f - imgLeft) / totalScale).roundToInt().coerceIn(0, max(0, bitmap.width - 1))
-        val cropTop = ((0f - imgTop) / totalScale).roundToInt().coerceIn(0, max(0, bitmap.height - 1))
-        val desiredSide = (effectiveViewport / totalScale).roundToInt().coerceAtLeast(1)
-        val cropSide = min(desiredSide, min(bitmap.width - cropLeft, bitmap.height - cropTop)).coerceAtLeast(1)
-
-        var croppedSquare: Bitmap? = null
-        try {
-            croppedSquare = Bitmap.createBitmap(bitmap, cropLeft, cropTop, cropSide, cropSide)
-            compressSquareBitmapToBase64(croppedSquare, targetSizePx)
-        } finally {
-            if (croppedSquare != null && croppedSquare !== bitmap && !croppedSquare.isRecycled) {
-                croppedSquare.recycle()
-            }
-        }
-    }
-
-    suspend fun compressGalleryPhotoToBase64(
-        context: Context,
-        uri: Uri,
-        targetSizePx: Int = 160
-    ): String? = withContext(Dispatchers.IO) {
-        val workingBitmap = loadPreviewBitmap(context, uri, maxDimPx = targetSizePx * 3)
-            ?: return@withContext null
-        var croppedBitmap: Bitmap? = null
-        try {
-            val side = min(workingBitmap.width, workingBitmap.height).coerceAtLeast(1)
-            val cropX = ((workingBitmap.width - side) / 2).coerceAtLeast(0)
-            val cropY = ((workingBitmap.height - side) / 2).coerceAtLeast(0)
-            croppedBitmap = if (workingBitmap.width != workingBitmap.height) {
-                Bitmap.createBitmap(workingBitmap, cropX, cropY, side, side)
-            } else {
-                workingBitmap
-            }
-            compressSquareBitmapToBase64(croppedBitmap, targetSizePx)
-        } finally {
-            if (croppedBitmap != null && croppedBitmap !== workingBitmap && !croppedBitmap.isRecycled) {
-                croppedBitmap.recycle()
-            }
-            if (!workingBitmap.isRecycled) {
-                workingBitmap.recycle()
-            }
-        }
-    }
-
-    private fun compressSquareBitmapToBase64(
-        croppedBitmap: Bitmap,
-        targetSizePx: Int = 160
-    ): String? {
-        var scaledBitmap: Bitmap? = null
-        try {
-            val initialDim = min(targetSizePx, max(targetSizePx, croppedBitmap.width)).coerceAtLeast(64)
-            val candidateDims = listOf(initialDim, 128, 96).distinct()
-            var bestBytes: ByteArray? = null
-
-            for (attemptDim in candidateDims) {
-                if (scaledBitmap != null && scaledBitmap !== croppedBitmap && !scaledBitmap.isRecycled) {
-                    scaledBitmap.recycle()
-                }
-                scaledBitmap = if (croppedBitmap.width != attemptDim || croppedBitmap.height != attemptDim) {
-                    Bitmap.createScaledBitmap(croppedBitmap, attemptDim, attemptDim, true)
+                if (stats == null) {
+                    item {
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                            shape = MaterialTheme.shapes.medium,
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(28.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(52.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primaryContainer),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Default.SportsCricket,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                }
+                                Text("No Match Stats Yet", style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    text = "Select $playerName as a batter or bowler in a match — their batting, bowling, and match-by-match career stats will update automatically.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                    }
                 } else {
-                    croppedBitmap
-                }
+                    // Batting Career Card
+                    item {
+                        CareerStatsGridCard(
+                            title = "Batting Career",
+                            items = listOf(
+                                "Innings" to "${stats.inningsBatted}",
+                                "Not Outs" to "${stats.notOuts}",
+                                "Runs" to "${stats.runsScored}",
+                                "Balls Faced" to "${stats.ballsFaced}",
+                                "Highest Score" to "${stats.highestScore}${if (stats.highestNotOut) "*" else ""}",
+                                "Average" to "%.2f".format(stats.battingAverage),
+                                "Strike Rate" to "%.1f".format(stats.strikeRate),
+                                "Fours (4s)" to "${stats.fours}",
+                                "Sixes (6s)" to "${stats.sixes}",
+                                "30s" to "${stats.thirties}",
+                                "50s / 100s" to "${stats.fifties} / ${stats.hundreds}",
+                                "Ducks" to "${stats.ducks}"
+                            ),
+                            modifier = Modifier.padding(horizontal = 16.dp)
+                        )
+                    }
 
-                for (quality in listOf(84, 74, 62, 48, 36, 26)) {
-                    val out = ByteArrayOutputStream()
-                    scaledBitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)
-                    val bytes = out.toByteArray()
-                    bestBytes = bytes
-                    if (bytes.size <= MAX_RAW_JPEG_BYTES) {
-                        val encoded = Base64.encodeToString(bytes, Base64.NO_WRAP)
-                        if (encoded.length <= MAX_BASE64_LENGTH) {
-                            return encoded
+                    // Bowling Career Card
+                    item {
+                        CareerStatsGridCard(
+                            title = "Bowling Career",
+                            items = listOf(
+                                "Innings" to "${stats.inningsBowled}",
+                                "Overs" to stats.oversBowledDisplay,
+                                "Maidens" to "${stats.maidens}",
+                                "Runs Conceded" to "${stats.runsConceded}",
+                                "Wickets" to "${stats.wicketsTaken}",
+                                "Best Bowling" to stats.bestBowlingDisplay,
+                                "Economy" to "%.2f".format(stats.bowlingEconomy),
+                                "Bowling Avg" to if (stats.wicketsTaken > 0) "%.2f".format(stats.bowlingAverage) else "-",
+                                "Bowling SR" to if (stats.wicketsTaken > 0) "%.1f".format(stats.bowlingStrikeRate) else "-",
+                                "Dot Balls" to "${stats.dotBallsBowled}",
+                                "3W / 5W" to "${stats.threeWicketHauls} / ${stats.fiveWicketHauls}",
+                                "Wides / NB" to "${stats.widesBowled} / ${stats.noBallsBowled}"
+                            ),
+                            modifier = Modifier.padding(horizontal = 16.dp)
+                        )
+                    }
+
+                    // Career Wagon Wheel (all recorded shots across matches)
+                    if (stats.careerShots.isNotEmpty()) {
+                        item {
+                            WagonWheelViewerCard(
+                                title = "Career Wagon Wheel",
+                                shots = stats.careerShots,
+                                modifier = Modifier.padding(horizontal = 16.dp)
+                            )
+                        }
+                    }
+
+                    // Recent Match-by-Match Performances
+                    if (stats.recentPerformances.isNotEmpty()) {
+                        item {
+                            Text(
+                                text = "Match-by-Match History (${stats.recentPerformances.size})",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                            )
+                        }
+                        items(stats.recentPerformances, key = { it.matchId }) { perf ->
+                            PlayerPerformanceCard(
+                                perf = perf,
+                                onClick = { onOpenMatchScorecard(perf.matchId) },
+                                modifier = Modifier.padding(horizontal = 16.dp)
+                            )
                         }
                     }
                 }
             }
+        }
+    }
+}
 
-            return bestBytes?.let { bytes ->
-                val encoded = Base64.encodeToString(bytes, Base64.NO_WRAP)
-                if (bytes.size <= MAX_RAW_JPEG_BYTES && encoded.length <= MAX_BASE64_LENGTH) encoded else null
-            }
-        } finally {
-            if (scaledBitmap != null && scaledBitmap !== croppedBitmap && !scaledBitmap.isRecycled) {
-                scaledBitmap.recycle()
+@Composable
+internal fun HeroStatChip(label: String, value: String, modifier: Modifier = Modifier) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(12.dp),
+        color = Color.White.copy(alpha = 0.14f)
+    ) {
+        Column(
+            modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = value,
+                style = ScoreboardMediumStyle.copy(color = Color.White),
+                maxLines = 1
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.White.copy(alpha = 0.78f),
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+internal fun CareerStatsGridCard(
+    title: String,
+    items: List<Pair<String, String>>,
+    modifier: Modifier = Modifier
+) {
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.primary
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            items.chunked(3).forEach { rowItems ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    rowItems.forEach { (label, value) ->
+                        Surface(
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    text = value,
+                                    style = TabularStatStyle.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                    repeat(3 - rowItems.size) {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
             }
         }
     }
+}
 
-    fun decodeBase64ToImageBitmap(base64: String): ImageBitmap? {
-        if (base64.isBlank()) return null
-        val cacheKey = "${base64.length}:${base64.hashCode()}"
-        bitmapCache.get(cacheKey)?.let { return it }
-
-        return runCatching {
-            val clean = base64.substringAfter("base64,", base64)
-            val bytes = Base64.decode(clean, Base64.DEFAULT)
-            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
-            bmp.asImageBitmap().also { img ->
-                bitmapCache.put(cacheKey, img)
+@Composable
+internal fun PlayerPerformanceCard(
+    perf: PlayerMatchPerformance,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Card(
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable { onClick() },
+        shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "vs ${perf.opponentTeam}",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = formatMatchDate(perf.matchDate),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
-        }.getOrNull()
-    }
 
-    fun estimateKb(base64: String): Int {
-        if (base64.isBlank()) return 0
-        val approxBytes = (base64.length * 3) / 4
-        return max(1, (approxBytes + 512) / 1024)
-    }
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (perf.batted) {
+                    val star = if (!perf.isOut) "*" else ""
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text(
+                            text = "Bat: ${perf.battingRuns}$star (${perf.battingBalls}) [${perf.battingFours}x4, ${perf.battingSixes}x6]",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+                if (perf.bowled) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.75f),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text(
+                            text = "Bowl: ${perf.bowlingWickets}/${perf.bowlingRuns} (${perf.bowlingOversDisplay} ov)",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
 
-    private fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
-        val matrix = Matrix()
-        when (orientation) {
-            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
-            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
-            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
-            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
-            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
-            ExifInterface.ORIENTATION_TRANSPOSE -> {
-                matrix.postRotate(90f)
-                matrix.postScale(-1f, 1f)
+            if (perf.resultSummary.isNotBlank()) {
+                Text(
+                    text = perf.resultSummary,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
-            ExifInterface.ORIENTATION_TRANSVERSE -> {
-                matrix.postRotate(270f)
-                matrix.postScale(-1f, 1f)
-            }
-            else -> return bitmap
         }
-        return runCatching {
-            Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
-        }.getOrDefault(bitmap)
     }
 }
