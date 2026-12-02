@@ -575,7 +575,7 @@ class LiveBroadcastRepository(
             .map { normalizeShareCode(it) }
             .filter { it.length in 6..16 }
             .distinct()
-            .take(12)
+            .take(60)
         if (codes.isEmpty()) return flowOf(emptyList())
         return kotlinx.coroutines.flow.combine(codes.map { observeMatchPlayerCareers(it) }) { lists ->
             lists.flatMap { it }
