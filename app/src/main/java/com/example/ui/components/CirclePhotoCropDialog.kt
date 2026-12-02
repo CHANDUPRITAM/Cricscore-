@@ -1,7 +1,13 @@
 package com.example.ui.components
 
+import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
+import android.os.Build
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -61,7 +67,12 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayInputStream
+import java.nio.ByteBuffer
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -88,11 +99,11 @@ fun CirclePhotoCropDialog(
     LaunchedEffect(imageUri) {
         isLoading = true
         errorMessage = null
-        val loaded = ProfilePhotoUtils.loadPreviewBitmap(context, imageUri, maxDimPx = 1080)
+        val (loaded, reason) = loadCropSourceBitmap(context, imageUri)
         sourceBitmap = loaded
         isLoading = false
         if (loaded == null) {
-            errorMessage = "Could not load selected image."
+            errorMessage = "Could not load selected image.\n$reason"
         }
     }
 
@@ -374,5 +385,122 @@ fun CirclePhotoCropDialog(
                 }
             }
         }
+    }
+}
+
+
+/**
+ * Loads the picked photo using several methods. On failure the second value explains why
+ * (shown in the dialog so the real cause is visible).
+ */
+private suspend fun loadCropSourceBitmap(context: Context, uri: Uri): Pair<Bitmap?, String> =
+    withContext(Dispatchers.IO) {
+        val maxDim = 1080
+        val notes = StringBuilder("[v3] ")
+
+        // Method A: shared loader
+        val a: Bitmap? = try {
+            ProfilePhotoUtils.loadPreviewBitmap(context, uri, maxDim)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            notes.append("A=").append(e.javaClass.simpleName).append(' ')
+            null
+        }
+        if (a != null) return@withContext Pair<Bitmap?, String>(a, "")
+
+        // Method B: read all bytes, then decode from memory
+        val bytes: ByteArray? = try {
+            context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            notes.append("B=").append(e.javaClass.simpleName).append(':')
+                .append(e.message.orEmpty().take(80)).append(' ')
+            null
+        }
+        if (bytes == null || bytes.isEmpty()) {
+            notes.append("noBytes scheme=").append(uri.scheme)
+            return@withContext Pair<Bitmap?, String>(null, notes.toString())
+        }
+
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        notes.append("bytes=").append(bytes.size)
+            .append(" size=").append(bounds.outWidth).append('x').append(bounds.outHeight)
+            .append(" mime=").append(bounds.outMimeType).append(' ')
+
+        if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+            var sample = 1
+            while (bounds.outWidth / sample > maxDim || bounds.outHeight / sample > maxDim) {
+                sample *= 2
+            }
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val decoded: Bitmap? = try {
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                notes.append("C=").append(e.javaClass.simpleName).append(' ')
+                null
+            }
+            if (decoded != null) {
+                val orientation = try {
+                    ExifInterface(ByteArrayInputStream(bytes)).getAttributeInt(
+                        ExifInterface.TAG_ORIENTATION,
+                        ExifInterface.ORIENTATION_NORMAL
+                    )
+                } catch (e: Throwable) {
+                    ExifInterface.ORIENTATION_NORMAL
+                }
+                return@withContext Pair<Bitmap?, String>(rotateForExif(decoded, orientation), "")
+            }
+            notes.append("decodeNull ")
+        }
+
+        // Method D: ImageDecoder (Android 9+), handles HEIC/HEIF/AVIF on many phones
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val d: Bitmap? = try {
+                ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    val w = info.size.width
+                    val h = info.size.height
+                    val largest = max(w, h)
+                    if (largest > maxDim) {
+                        val scale = maxDim.toFloat() / largest.toFloat()
+                        decoder.setTargetSize(
+                            max(1, (w * scale).roundToInt()),
+                            max(1, (h * scale).roundToInt())
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                notes.append("D=").append(e.javaClass.simpleName).append(':')
+                    .append(e.message.orEmpty().take(60))
+                null
+            }
+            if (d != null) return@withContext Pair<Bitmap?, String>(d, "")
+        }
+
+        Pair<Bitmap?, String>(null, notes.toString())
+    }
+
+private fun rotateForExif(bitmap: Bitmap, orientation: Int): Bitmap {
+    val m = Matrix()
+    when (orientation) {
+        ExifInterface.ORIENTATION_ROTATE_90 -> m.postRotate(90f)
+        ExifInterface.ORIENTATION_ROTATE_180 -> m.postRotate(180f)
+        ExifInterface.ORIENTATION_ROTATE_270 -> m.postRotate(270f)
+        else -> return bitmap
+    }
+    return try {
+        Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, m, true)
+    } catch (e: Throwable) {
+        bitmap
     }
 }
