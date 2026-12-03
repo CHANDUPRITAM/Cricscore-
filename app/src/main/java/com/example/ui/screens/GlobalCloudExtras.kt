@@ -38,11 +38,14 @@ import com.example.data.cloud.PlayerCareerDoc
 import com.example.data.cloud.extractPlayerHints
 import com.example.data.cloud.toInningsScorecard
 import com.example.viewmodel.SpectatorSearchPlayerItem
+import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Locale
 
 // Older Firestore database that also holds match data (read-only, best effort).
 private const val LEGACY_DB_ID = "ai-studio-android-crickets-0d5211b4-9b9d-49a5-a2db-0e35a9cfd9f7"
@@ -55,8 +58,23 @@ data class GlobalMatchItem(
 ) {
     val title: String
         get() = "${doc.hostTeam.ifBlank { "Team A" }} vs ${doc.visitorTeam.ifBlank { "Team B" }}"
+    val isFinished: Boolean
+        get() = doc.matchStatus.uppercase() == "COMPLETED" || doc.resultSummary.isNotBlank()
     val result: String
-        get() = doc.resultSummary.ifBlank { doc.chaseSummary }.ifBlank { "Match completed" }
+        get() = when {
+            doc.resultSummary.isNotBlank() -> doc.resultSummary
+            isFinished -> doc.chaseSummary.ifBlank { "Match completed" }
+            else -> "Match not finished"
+        }
+    val dateText: String
+        get() {
+            val date = doc.updatedAt?.toDate() ?: return ""
+            return try {
+                SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()).format(date)
+            } catch (e: Exception) {
+                ""
+            }
+        }
 }
 
 data class GlobalPlayerCareer(
@@ -81,6 +99,17 @@ data class GlobalPlayerCareer(
 data class GlobalCloudData(
     val completedMatches: List<GlobalMatchItem>,
     val players: List<GlobalPlayerCareer>
+)
+
+/** Small read-out of what was loaded from the cloud (shown at the top of the Completed tab). */
+object GlobalCloudStats {
+    var line by mutableStateOf("")
+}
+
+private class GceReadResult(
+    val docs: List<LiveMatchDoc>,
+    val skipped: Int,
+    val filteredOnly: Boolean
 )
 
 private class PlayerAcc(val name: String) {
@@ -111,28 +140,68 @@ private fun gceSummary(g: GlobalPlayerCareer): String {
     return "${g.matches}M • ${g.runs} runs • ${g.wickets} wkts"
 }
 
-private suspend fun readLiveMatchDocs(db: FirebaseFirestore): List<LiveMatchDoc> {
+private fun gceFallbackDoc(d: DocumentSnapshot): LiveMatchDoc? {
+    return try {
+        LiveMatchDoc(
+            shareCode = d.id,
+            adminId = d.getString("adminId").orEmpty(),
+            adminName = d.getString("adminName").orEmpty(),
+            localMatchId = d.getLong("localMatchId") ?: 0L,
+            hostTeam = d.getString("hostTeam").orEmpty(),
+            visitorTeam = d.getString("visitorTeam").orEmpty(),
+            tossSummary = d.getString("tossSummary").orEmpty(),
+            matchStatus = d.getString("matchStatus") ?: "LIVE",
+            battingTeam = d.getString("battingTeam").orEmpty(),
+            bowlingTeam = d.getString("bowlingTeam").orEmpty(),
+            chaseSummary = d.getString("chaseSummary").orEmpty(),
+            resultSummary = d.getString("resultSummary").orEmpty(),
+            strikerName = d.getString("strikerName").orEmpty(),
+            nonStrikerName = d.getString("nonStrikerName").orEmpty(),
+            bowlerName = d.getString("bowlerName").orEmpty(),
+            innings1Summary = d.getString("innings1Summary").orEmpty(),
+            innings2Summary = d.getString("innings2Summary").orEmpty(),
+            updatedAt = d.getTimestamp("updatedAt")
+        )
+    } catch (e: Exception) {
+        null
+    }
+}
+
+private suspend fun readLiveMatchDocs(db: FirebaseFirestore): GceReadResult {
     val collection = db.collection("live_matches")
+    var filteredOnly = false
     val snapshot = try {
         collection.limit(500).get().await()
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
+        filteredOnly = true
         try {
             collection.whereEqualTo("sharingEnabled", true).limit(500).get().await()
         } catch (e2: CancellationException) {
             throw e2
         } catch (e2: Exception) {
-            return emptyList()
+            return GceReadResult(emptyList(), 0, true)
         }
     }
-    return snapshot.documents.mapNotNull { d ->
-        try {
+    var skipped = 0
+    val docs = ArrayList<LiveMatchDoc>()
+    for (d in snapshot.documents) {
+        var parsed: LiveMatchDoc? = try {
             d.toObject(LiveMatchDoc::class.java)
         } catch (e: Exception) {
             null
         }
+        if (parsed == null) {
+            parsed = gceFallbackDoc(d)
+        }
+        if (parsed == null) {
+            skipped += 1
+        } else {
+            docs.add(parsed)
+        }
     }
+    return GceReadResult(docs, skipped, filteredOnly)
 }
 
 /**
@@ -154,38 +223,52 @@ suspend fun loadGlobalCloudData(context: Context): GlobalCloudData {
     }
 
     val seen = linkedMapOf<String, GlobalMatchItem>()
+    var mainRead = 0
+    var legacyRead = 0
+    var skippedTotal = 0
+    var limitedNote = ""
     for ((isMain, db) in sources) {
-        val list: List<LiveMatchDoc> = try {
+        val result: GceReadResult = try {
             readLiveMatchDocs(db)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            emptyList()
+            GceReadResult(emptyList(), 0, true)
         }
-        for (doc in list) {
+        if (isMain) {
+            mainRead += result.docs.size
+        } else {
+            legacyRead += result.docs.size
+        }
+        skippedTotal += result.skipped
+        if (result.filteredOnly) {
+            limitedNote += if (isMain) " [new DB: only shared matches readable]" else " [old DB: only shared matches readable]"
+        }
+        for (doc in result.docs) {
             if (doc.shareCode.isBlank()) continue
-            val identity = if (doc.adminId.isNotBlank()) {
-                "${doc.adminId}|${doc.localMatchId}|${doc.hostTeam}|${doc.visitorTeam}"
-            } else {
-                "code_${doc.shareCode}"
-            }
-            if (seen.containsKey(identity)) continue
+            if (seen.containsKey(doc.shareCode)) continue
             val key = (if (isMain) "main_" else "legacy_") + doc.shareCode
-            seen[identity] = GlobalMatchItem(key, doc.shareCode, isMain, doc)
+            seen[doc.shareCode] = GlobalMatchItem(key, doc.shareCode, isMain, doc)
         }
     }
     val items = seen.values.toList()
+    val statusCounts = items.groupingBy { it.doc.matchStatus.uppercase().ifBlank { "UNKNOWN" } }.eachCount()
+    GlobalCloudStats.line = "Cloud matches read: ${items.size} (new DB $mainRead, old DB $legacyRead)" +
+        " • " + statusCounts.entries.joinToString(", ") { "${it.key} ${it.value}" } +
+        (if (skippedTotal > 0) " • skipped $skippedTotal" else "") + limitedNote
     return withContext(Dispatchers.Default) { buildGlobalData(items) }
 }
 
 private fun buildGlobalData(items: List<GlobalMatchItem>): GlobalCloudData {
+    // Finished matches first; then matches that were left unfinished (not updated for 3+ hours).
+    // Matches that are still being played right now stay in the Live tab only.
+    val nowSeconds = System.currentTimeMillis() / 1000L
     val completed = items
-        .filter {
-            val st = it.doc.matchStatus.uppercase()
-            st == "COMPLETED" ||
-                (it.doc.resultSummary.isNotBlank() && st != "LIVE" && st != "INNINGS_BREAK")
-        }
-        .sortedByDescending { it.doc.updatedAt?.seconds ?: 0L }
+        .filter { it.isFinished || (it.doc.updatedAt?.seconds ?: 0L) < nowSeconds - 3L * 3600L }
+        .sortedWith(
+            compareByDescending<GlobalMatchItem> { it.isFinished }
+                .thenByDescending { it.doc.updatedAt?.seconds ?: 0L }
+        )
 
     val accs = linkedMapOf<String, PlayerAcc>()
     for (item in items) {
@@ -364,6 +447,7 @@ fun GlobalCompletedMatchesTab(
     onOpen: (GlobalMatchItem) -> Unit
 ) {
     var search by remember { mutableStateOf("") }
+    val statsLine = GlobalCloudStats.line
     val filtered = remember(matches, search) {
         val q = search.trim()
         if (q.isEmpty()) {
@@ -393,6 +477,15 @@ fun GlobalCompletedMatchesTab(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
+        }
+        if (statsLine.isNotBlank()) {
+            item(key = "completed_stats") {
+                Text(
+                    text = statsLine,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
         if (loading) {
             item(key = "completed_loading") {
@@ -442,7 +535,8 @@ fun GlobalCompletedMatchesTab(
                             )
                         }
                         Text(
-                            text = "Admin: ${m.doc.adminName.ifBlank { "Admin" }} • Code: ${m.code}",
+                            text = "Admin: ${m.doc.adminName.ifBlank { "Admin" }} • Code: ${m.code}" +
+                                (if (m.dateText.isNotBlank()) " • ${m.dateText}" else ""),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
