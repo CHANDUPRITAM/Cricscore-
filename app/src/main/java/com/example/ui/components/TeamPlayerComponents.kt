@@ -142,9 +142,7 @@ fun TeamFormDialog(
     var pendingCropUri by remember { mutableStateOf<Uri?>(null) }
     var photoError by remember { mutableStateOf<String?>(null) }
 
-    val picker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
+    val picker = rememberPhotoSourcePicker { uri ->
         if (uri != null) {
             photoError = null
             pendingCropUri = uri
@@ -234,9 +232,7 @@ fun PlayerFormDialog(
     val roles = listOf("Batter", "Bowler", "All-Rounder", "WK-Batter")
     var selectedRole by remember { mutableStateOf(initialRole) }
 
-    val picker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
+    val picker = rememberPhotoSourcePicker { uri ->
         if (uri != null) {
             photoError = null
             pendingCropUri = uri
