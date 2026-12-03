@@ -37,6 +37,9 @@ import java.io.File
 object StartIoAdManager {
     private const val TAG = "StartIoAdManager"
     const val STARTAPP_APP_ID = "210732074"
+
+    // false = real ads (earns money). Set to true ONLY while testing, and never tap your own real ads.
+    private const val USE_TEST_ADS = false
     private const val RELOAD_BACKOFF_MS = 30_000L
 
     @Volatile
@@ -74,9 +77,9 @@ object StartIoAdManager {
 
         isInitializing = true
         runCatching {
-            StartAppSDK.setTestAdsEnabled(BuildConfig.DEBUG)
+            StartAppSDK.setTestAdsEnabled(USE_TEST_ADS)
             StartAppSDK.initParams(appContext, STARTAPP_APP_ID)
-                .setReturnAdsEnabled(false)
+                .setReturnAdsEnabled(true)
                 .setCallback {
                     isInitialized = true
                     isInitializing = false
