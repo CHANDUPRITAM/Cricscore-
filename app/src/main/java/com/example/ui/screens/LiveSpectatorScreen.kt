@@ -153,6 +153,26 @@ fun LiveSpectatorScreen(
     val scope = rememberCoroutineScope()
     val cricColors = LocalCricketColors.current
 
+    // All matches / players the app can read (completed matches + full career records)
+    var globalData by remember { mutableStateOf<GlobalCloudData?>(null) }
+    var globalLoadedAt by remember { mutableStateOf(0L) }
+    var selectedGlobalPlayer by remember { mutableStateOf<GlobalPlayerCareer?>(null) }
+    var selectedGlobalMatch by remember { mutableStateOf<GlobalMatchItem?>(null) }
+
+    LaunchedEffect(selectedTopTab) {
+        val stale = System.currentTimeMillis() - globalLoadedAt > 60_000L
+        if (globalData == null || (selectedTopTab != 0 && stale)) {
+            globalData = loadGlobalCloudData(context)
+            globalLoadedAt = System.currentTimeMillis()
+        }
+    }
+    val mergedPlayers = remember(allSearchablePlayers, globalData) {
+        mergeGlobalPlayers(allSearchablePlayers, globalData?.players.orEmpty())
+    }
+    val shownPlayers = remember(mergedPlayers, playerSearchQuery) {
+        filterPlayerItems(mergedPlayers, playerSearchQuery)
+    }
+
     LaunchedEffect(initialShareCode) {
         if (initialShareCode.isNotBlank()) {
             viewModel.watchMatchByCode(initialShareCode)
@@ -239,10 +259,11 @@ fun LiveSpectatorScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            TabRow(
+            ScrollableTabRow(
                 selectedTabIndex = selectedTopTab,
                 containerColor = MaterialTheme.colorScheme.surface,
                 contentColor = MaterialTheme.colorScheme.primary,
+                edgePadding = 6.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Tab(
@@ -271,9 +292,34 @@ fun LiveSpectatorScreen(
                 Tab(
                     selected = selectedTopTab == 1,
                     onClick = { selectedTopTab = 1 },
+                    modifier = Modifier.testTag("spectator_mode_tab_completed"),
+                    text = {
+                        val completedCount = globalData?.completedMatches?.size ?: 0
+                        val completedLabel = if (completedCount > 0) " ($completedCount)" else ""
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.EmojiEvents,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Completed$completedLabel",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                fontWeight = if (selectedTopTab == 1) FontWeight.Bold else FontWeight.Medium
+                            )
+                        }
+                    }
+                )
+                Tab(
+                    selected = selectedTopTab == 2,
+                    onClick = { selectedTopTab = 2 },
                     modifier = Modifier.testTag("spectator_mode_tab_players"),
                     text = {
-                        val countLabel = if (allSearchablePlayers.isNotEmpty()) " (${allSearchablePlayers.size})" else ""
+                        val countLabel = if (mergedPlayers.isNotEmpty()) " (${mergedPlayers.size})" else ""
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -287,7 +333,7 @@ fun LiveSpectatorScreen(
                                 text = "Players Career$countLabel",
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                fontWeight = if (selectedTopTab == 1) FontWeight.Bold else FontWeight.Medium
+                                fontWeight = if (selectedTopTab == 2) FontWeight.Bold else FontWeight.Medium
                             )
                         }
                     }
@@ -568,16 +614,29 @@ fun LiveSpectatorScreen(
                         else -> Unit
                     }
                 }
+                } else if (selectedTopTab == 1) {
+                    GlobalCompletedMatchesTab(
+                        matches = globalData?.completedMatches.orEmpty(),
+                        loading = globalData == null,
+                        onOpen = { selectedGlobalMatch = it }
+                    )
                 } else {
                     PlayersCareerDirectoryTabContent(
                         query = playerSearchQuery,
                         selectedRoleFilter = selectedRoleFilter,
-                        allPlayersCount = allSearchablePlayers.size,
-                        filteredPlayers = filteredSearchPlayers,
+                        allPlayersCount = mergedPlayers.size,
+                        filteredPlayers = shownPlayers,
                         onQueryChange = viewModel::updatePlayerSearchQuery,
                         onRoleFilterChange = { selectedRoleFilter = it },
                         onPlayerSelect = { item ->
-                            viewModel.openPlayerCareer(item.playerName, item.shareCode)
+                            val full = globalData?.players?.firstOrNull {
+                                it.name.equals(item.playerName, ignoreCase = true)
+                            }
+                            if (full != null) {
+                                selectedGlobalPlayer = full
+                            } else {
+                                viewModel.openPlayerCareer(item.playerName, item.shareCode)
+                            }
                         },
                         onGoToLiveMatchTab = { selectedTopTab = 0 }
                     )
@@ -612,6 +671,37 @@ fun LiveSpectatorScreen(
                 TextButton(onClick = { broadcastToDelete = null }) {
                     Text("Cancel")
                 }
+            }
+        )
+    }
+
+    selectedGlobalPlayer?.let { gp ->
+        val syncedItem = allSearchablePlayers.firstOrNull {
+            it.matchesPlayed > 0 && it.playerName.equals(gp.name, ignoreCase = true)
+        }
+        GlobalPlayerCareerDialog(
+            player = gp,
+            onDismiss = { selectedGlobalPlayer = null },
+            onOpenDetailed = if (syncedItem != null) {
+                {
+                    selectedGlobalPlayer = null
+                    viewModel.openPlayerCareer(syncedItem.playerName, syncedItem.shareCode)
+                }
+            } else {
+                null
+            }
+        )
+    }
+
+    selectedGlobalMatch?.let { gm ->
+        GlobalMatchDetailDialog(
+            match = gm,
+            onDismiss = { selectedGlobalMatch = null },
+            onWatchLive = { code ->
+                selectedGlobalMatch = null
+                codeInput = code
+                viewModel.watchMatchByCode(code)
+                selectedTopTab = 0
             }
         )
     }
