@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
+import com.example.ui.components.rememberPhotoSourcePicker
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -92,9 +93,7 @@ fun PlayerProfileScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     var pendingCropUri by remember { mutableStateOf<Uri?>(null) }
 
-    val photoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
+    val photoPickerLauncher = rememberPhotoSourcePicker { uri ->
         if (uri != null && onUpdatePhoto != null) {
             pendingCropUri = uri
         }
