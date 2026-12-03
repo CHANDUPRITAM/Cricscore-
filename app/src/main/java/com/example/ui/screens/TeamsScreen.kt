@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
+import com.example.ui.components.rememberPhotoSourcePicker
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
@@ -126,9 +127,7 @@ fun TeamsScreen(
     val compressingTeamId: Long? = null
     val compressingPlayerId: Long? = null
 
-    val quickPhotoLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
+    val quickPhotoLauncher = rememberPhotoSourcePicker { uri ->
         val target = quickPhotoTarget
         quickPhotoTarget = null
         if (uri != null && target != null) {
