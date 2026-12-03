@@ -34,6 +34,9 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.cloud.LiveMatchDoc
 import com.example.data.cloud.LiveMatchPlayerHint
+import com.example.data.cloud.buildFallbackCareerStats
+import com.example.domain.PlayerCareerStats
+import com.example.viewmodel.SpectatorPlayerCareerState
 import com.example.data.cloud.PlayerCareerDoc
 import com.example.data.cloud.extractPlayerHints
 import com.example.data.cloud.toInningsScorecard
@@ -93,7 +96,8 @@ data class GlobalPlayerCareer(
     val runsConceded: Int,
     val history: List<String>,
     val lastShareCode: String,
-    val lastMatchTitle: String
+    val lastMatchTitle: String,
+    val stats: PlayerCareerStats
 )
 
 data class GlobalCloudData(
@@ -104,6 +108,11 @@ data class GlobalCloudData(
 /** Small read-out of what was loaded from the cloud (shown at the top of the Completed tab). */
 object GlobalCloudStats {
     var line by mutableStateOf("")
+}
+
+/** Photos known from synced career records, so the full career sheet can show them. */
+object GlobalPlayerPhotos {
+    val photos = HashMap<String, String>()
 }
 
 private class GceReadResult(
@@ -127,6 +136,7 @@ private class PlayerAcc(val name: String) {
     val history = mutableListOf<String>()
     var lastCode = ""
     var lastTitle = ""
+    val statList = mutableListOf<PlayerCareerStats>()
 }
 
 private fun gceOversToBalls(overs: String): Int {
@@ -259,6 +269,66 @@ suspend fun loadGlobalCloudData(context: Context): GlobalCloudData {
     return withContext(Dispatchers.Default) { buildGlobalData(items) }
 }
 
+private fun gceCombineStats(
+    name: String,
+    team: String,
+    matches: Int,
+    list: List<PlayerCareerStats>
+): PlayerCareerStats {
+    var bestW = 0
+    var bestR = Int.MAX_VALUE
+    var highest = 0
+    var highestNotOut = false
+    for (st in list) {
+        if (st.highestScore > highest) {
+            highest = st.highestScore
+            highestNotOut = st.highestNotOut
+        }
+        val hasBowl = st.bestBowlingWickets > 0 || st.bestBowlingRuns < Int.MAX_VALUE
+        if (hasBowl && (st.bestBowlingWickets > bestW ||
+                (st.bestBowlingWickets == bestW && st.bestBowlingRuns < bestR))
+        ) {
+            bestW = st.bestBowlingWickets
+            bestR = st.bestBowlingRuns
+        }
+    }
+    val shots = list.flatMap { it.careerShots }
+        .mapIndexed { i, shot -> shot.copy(eventId = 9000000L + i) }
+    return PlayerCareerStats(
+        playerName = name,
+        teamName = team,
+        matchesPlayed = matches,
+        inningsBatted = list.sumOf { it.inningsBatted },
+        runsScored = list.sumOf { it.runsScored },
+        ballsFaced = list.sumOf { it.ballsFaced },
+        fours = list.sumOf { it.fours },
+        sixes = list.sumOf { it.sixes },
+        highestScore = highest,
+        highestNotOut = highestNotOut,
+        thirties = list.sumOf { it.thirties },
+        fifties = list.sumOf { it.fifties },
+        hundreds = list.sumOf { it.hundreds },
+        ducks = list.sumOf { it.ducks },
+        notOuts = list.sumOf { it.notOuts },
+        inningsBowled = list.sumOf { it.inningsBowled },
+        ballsBowled = list.sumOf { it.ballsBowled },
+        runsConceded = list.sumOf { it.runsConceded },
+        wicketsTaken = list.sumOf { it.wicketsTaken },
+        maidens = list.sumOf { it.maidens },
+        dotBallsBowled = list.sumOf { it.dotBallsBowled },
+        widesBowled = list.sumOf { it.widesBowled },
+        noBallsBowled = list.sumOf { it.noBallsBowled },
+        threeWicketHauls = list.sumOf { it.threeWicketHauls },
+        fiveWicketHauls = list.sumOf { it.fiveWicketHauls },
+        bestBowlingWickets = bestW,
+        bestBowlingRuns = bestR,
+        recentPerformances = list.flatMap { it.recentPerformances }
+            .sortedByDescending { it.matchDate }
+            .take(15),
+        careerShots = shots
+    )
+}
+
 private fun buildGlobalData(items: List<GlobalMatchItem>): GlobalCloudData {
     // Finished matches first; then matches that were left unfinished (not updated for 3+ hours).
     // Matches that are still being played right now stay in the Live tab only.
@@ -342,6 +412,14 @@ private fun buildGlobalData(items: List<GlobalMatchItem>): GlobalCloudData {
 
         for ((key, perfs) in perMatch) {
             val acc = accs[key] ?: continue
+            val matchStats = try {
+                doc.buildFallbackCareerStats(acc.name)
+            } catch (e: Exception) {
+                null
+            }
+            if (matchStats != null) {
+                acc.statList.add(matchStats)
+            }
             val line = if (perfs.isEmpty()) {
                 "$title (${item.code})"
             } else {
@@ -373,7 +451,13 @@ private fun buildGlobalData(items: List<GlobalMatchItem>): GlobalCloudData {
             runsConceded = a.runsConceded,
             history = a.history.toList(),
             lastShareCode = a.lastCode,
-            lastMatchTitle = a.lastTitle
+            lastMatchTitle = a.lastTitle,
+            stats = gceCombineStats(
+                name = a.name,
+                team = a.teams.lastOrNull().orEmpty().ifBlank { "Squad" },
+                matches = a.matches,
+                list = a.statList
+            )
         )
     }.sortedWith(
         compareByDescending<GlobalPlayerCareer> { it.matches }
@@ -390,7 +474,12 @@ fun mergeGlobalPlayers(
     global: List<GlobalPlayerCareer>
 ): List<SpectatorSearchPlayerItem> {
     val byName = linkedMapOf<String, SpectatorSearchPlayerItem>()
-    base.forEach { byName[it.playerName.lowercase()] = it }
+    base.forEach {
+        byName[it.playerName.lowercase()] = it
+        if (it.photoBase64.isNotBlank()) {
+            GlobalPlayerPhotos.photos[it.playerName.lowercase()] = it.photoBase64
+        }
+    }
     global.forEach { g ->
         val key = g.name.lowercase()
         val existing = byName[key]
@@ -438,6 +527,17 @@ fun filterPlayerItems(
         compareByDescending<SpectatorSearchPlayerItem> { it.playerName.lowercase().startsWith(q) }
             .thenBy { it.playerName.lowercase() }
     )
+}
+
+fun findGlobalPlayer(players: List<GlobalPlayerCareer>, rawName: String): GlobalPlayerCareer? {
+    val clean = PlayerCareerDoc.cleanName(rawName)
+    if (clean.isBlank()) return null
+    return players.firstOrNull { it.name.equals(clean, ignoreCase = true) }
+}
+
+/** The match document to show in the full match view (always shown as a finished match). */
+fun GlobalMatchItem.docForViewing(): LiveMatchDoc {
+    return if (doc.matchStatus.uppercase() == "COMPLETED") doc else doc.copy(matchStatus = "COMPLETED")
 }
 
 @Composable
@@ -621,89 +721,23 @@ fun GlobalMatchDetailDialog(
     )
 }
 
-@Composable
-private fun GceStatRow(label: String, value: String) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Text(text = label, style = MaterialTheme.typography.bodyMedium)
-        Text(
-            text = value,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Bold
-        )
-    }
-}
-
+/** Opens the same full career sheet used in live matches, filled with the player's all-match career. */
 @Composable
 fun GlobalPlayerCareerDialog(
     player: GlobalPlayerCareer,
     onDismiss: () -> Unit,
     onOpenDetailed: (() -> Unit)? = null
 ) {
-    val strikeRate = if (player.balls > 0) player.runs * 100.0 / player.balls else 0.0
-    val oversText = "${player.ballsBowled / 6}.${player.ballsBowled % 6}"
-    val economy = if (player.ballsBowled > 0) player.runsConceded * 6.0 / player.ballsBowled else 0.0
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Column {
-                Text(text = player.name, fontWeight = FontWeight.Bold)
-                Text(
-                    text = player.teams.joinToString(", ") + " • " + player.role,
-                    style = MaterialTheme.typography.labelMedium
-                )
-            }
-        },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text(
-                    text = "Batting",
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                GceStatRow("Matches", player.matches.toString())
-                GceStatRow("Innings", player.battingInnings.toString())
-                GceStatRow("Runs", player.runs.toString())
-                GceStatRow("Balls", player.balls.toString())
-                GceStatRow("Highest", player.highScore.toString())
-                GceStatRow("Fours / Sixes", "${player.fours} / ${player.sixes}")
-                GceStatRow("Strike rate", "%.1f".format(strikeRate))
-                HorizontalDivider()
-                Text(
-                    text = "Bowling",
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                GceStatRow("Overs", oversText)
-                GceStatRow("Runs conceded", player.runsConceded.toString())
-                GceStatRow("Wickets", player.wickets.toString())
-                GceStatRow("Economy", "%.2f".format(economy))
-                if (player.history.isNotEmpty()) {
-                    HorizontalDivider()
-                    Text(
-                        text = "Match by match",
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    player.history.forEach { line ->
-                        Text(text = line, style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
-        },
-        dismissButton = {
-            if (onOpenDetailed != null) {
-                TextButton(onClick = onOpenDetailed) { Text("Detailed sheet") }
-            }
-        }
+    val photo = GlobalPlayerPhotos.photos[player.name.lowercase()].orEmpty()
+    SpectatorPlayerCareerSheet(
+        state = SpectatorPlayerCareerState.Ready(
+            playerName = player.name,
+            teamName = player.teams.lastOrNull().orEmpty().ifBlank { "Squad" },
+            role = player.role,
+            photoBase64 = photo,
+            stats = player.stats,
+            isLiveMatchFallbackOnly = false
+        ),
+        onDismiss = onDismiss
     )
 }
