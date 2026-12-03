@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -158,6 +159,11 @@ fun LiveSpectatorScreen(
     var globalLoadedAt by remember { mutableStateOf(0L) }
     var selectedGlobalPlayer by remember { mutableStateOf<GlobalPlayerCareer?>(null) }
     var selectedGlobalMatch by remember { mutableStateOf<GlobalMatchItem?>(null) }
+    var staticMatchDoc by remember { mutableStateOf<LiveMatchDoc?>(null) }
+
+    BackHandler(enabled = staticMatchDoc != null && selectedTopTab == 1) {
+        staticMatchDoc = null
+    }
 
     LaunchedEffect(selectedTopTab) {
         val stale = System.currentTimeMillis() - globalLoadedAt > 60_000L
@@ -615,11 +621,42 @@ fun LiveSpectatorScreen(
                     }
                 }
                 } else if (selectedTopTab == 1) {
-                    GlobalCompletedMatchesTab(
-                        matches = globalData?.completedMatches.orEmpty(),
-                        loading = globalData == null,
-                        onOpen = { selectedGlobalMatch = it }
-                    )
+                    val openDoc = staticMatchDoc
+                    if (openDoc != null) {
+                        // Same full match view as a live match: scoreboard, scorecard, overs, shots, graphs
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .widthIn(max = 680.dp),
+                            contentPadding = PaddingValues(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            item(key = "static_back_${openDoc.shareCode}") {
+                                TextButton(onClick = { staticMatchDoc = null }) {
+                                    Text("< Back to completed matches")
+                                }
+                            }
+                            item(key = "static_board_${openDoc.shareCode}") {
+                                LiveSpectatorScoreboardContent(
+                                    doc = openDoc,
+                                    onPlayerClick = { name ->
+                                        val full = findGlobalPlayer(globalData?.players.orEmpty(), name)
+                                        if (full != null) {
+                                            selectedGlobalPlayer = full
+                                        } else {
+                                            viewModel.openPlayerCareer(name, openDoc.shareCode)
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    } else {
+                        GlobalCompletedMatchesTab(
+                            matches = globalData?.completedMatches.orEmpty(),
+                            loading = globalData == null,
+                            onOpen = { item -> staticMatchDoc = item.docForViewing() }
+                        )
+                    }
                 } else {
                     PlayersCareerDirectoryTabContent(
                         query = playerSearchQuery,
