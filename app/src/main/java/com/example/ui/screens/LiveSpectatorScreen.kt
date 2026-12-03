@@ -111,6 +111,7 @@ import com.example.ui.components.LiveStatusPill
 import com.example.ui.components.MadeByFooter
 import com.example.ui.components.ManhattanChartCard
 import com.example.ui.components.RunBreakdownCard
+import com.example.ui.components.StartIoAdManager
 import com.example.ui.components.StartIoBannerAd
 import com.example.ui.components.StatTableHeaderRow
 import com.example.ui.components.StatTableValueRow
@@ -163,6 +164,20 @@ fun LiveSpectatorScreen(
 
     BackHandler(enabled = staticMatchDoc != null && selectedTopTab == 1) {
         staticMatchDoc = null
+    }
+
+    // Full-screen ad when the innings changes in the live match being watched
+    val watchedDocNow = (watchedState as? CloudUiState.Success)?.data
+    val lastSeenInnings = remember { mutableMapOf<String, Long>() }
+    LaunchedEffect(watchedDocNow?.shareCode, watchedDocNow?.currentInningsNumber) {
+        val d = watchedDocNow
+        if (d != null) {
+            val previous = lastSeenInnings[d.shareCode]
+            lastSeenInnings[d.shareCode] = d.currentInningsNumber
+            if (previous != null && previous != d.currentInningsNumber && d.matchStatus != "COMPLETED") {
+                StartIoAdManager.showInningsAdAndPreload(context) { }
+            }
+        }
     }
 
     LaunchedEffect(selectedTopTab) {
@@ -403,7 +418,12 @@ fun LiveSpectatorScreen(
                                             .testTag("spectator_code_input")
                                     )
                                     Button(
-                                        onClick = { viewModel.watchMatchByCode(codeInput) },
+                                        onClick = {
+                                            val codeToWatch = codeInput
+                                            StartIoAdManager.showInningsAdAndPreload(context) {
+                                                viewModel.watchMatchByCode(codeToWatch)
+                                            }
+                                        },
                                         modifier = Modifier
                                             .height(54.dp)
                                             .testTag("watch_live_submit_btn")
@@ -566,7 +586,10 @@ fun LiveSpectatorScreen(
                                         isSelected = doc.shareCode == activeShareCode,
                                         onWatch = {
                                             codeInput = doc.shareCode
-                                            viewModel.watchMatchByCode(doc.shareCode)
+                                            val codeToWatch = doc.shareCode
+                                            StartIoAdManager.showInningsAdAndPreload(context) {
+                                                viewModel.watchMatchByCode(codeToWatch)
+                                            }
                                         }
                                     )
                                 }
@@ -599,7 +622,10 @@ fun LiveSpectatorScreen(
                                         doc = doc,
                                         onWatch = {
                                             codeInput = doc.shareCode
-                                            viewModel.watchMatchByCode(doc.shareCode)
+                                            val codeToWatch = doc.shareCode
+                                            StartIoAdManager.showInningsAdAndPreload(context) {
+                                                viewModel.watchMatchByCode(codeToWatch)
+                                            }
                                         },
                                         onCopyCode = {
                                             clipboard.setText(AnnotatedString(doc.shareCode))
