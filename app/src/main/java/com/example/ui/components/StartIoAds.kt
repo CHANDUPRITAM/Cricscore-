@@ -38,8 +38,9 @@ object StartIoAdManager {
     private const val TAG = "StartIoAdManager"
     const val STARTAPP_APP_ID = "210732074"
 
-    // false = real ads (earns money). Set to true ONLY while testing, and never tap your own real ads.
-    private const val USE_TEST_ADS = false
+    // true = Start.io TEST ads (always show, but earn nothing).
+    // false = real ads (earn money, but only appear once Start.io approves the app). Never tap your own real ads.
+    private const val USE_TEST_ADS = true
     private const val RELOAD_BACKOFF_MS = 30_000L
 
     @Volatile
