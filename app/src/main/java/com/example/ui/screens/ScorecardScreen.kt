@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.PlayArrow
@@ -94,6 +95,11 @@ fun ScorecardScreen(
 ) {
     val snapshot by viewModel.snapshot.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val liveShareCode by viewModel.liveShareCode.collectAsStateWithLifecycle()
+    val isSyncingLive by viewModel.isSyncingLive.collectAsStateWithLifecycle()
+    val liveSyncMessage by viewModel.liveSyncMessage.collectAsStateWithLifecycle()
+    val needsVerification by viewModel.requiresEmailVerificationPrompt.collectAsStateWithLifecycle()
+    var uploadRequested by remember { mutableStateOf(false) }
 
     val snap = snapshot
     if (snap == null) {
@@ -109,6 +115,48 @@ fun ScorecardScreen(
     }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     val cricColors = LocalCricketColors.current
+
+    val uploadDialogText: String? = when {
+        needsVerification -> liveSyncMessage ?: "Verify your Admin email first, then tap Retry."
+        uploadRequested && liveShareCode != null && !isSyncingLive ->
+            "Match uploaded to the cloud. Viewers can now see it in the Completed tab. Code: $liveShareCode"
+        uploadRequested && liveSyncMessage != null -> liveSyncMessage
+        else -> null
+    }
+    if (uploadDialogText != null) {
+        AlertDialog(
+            onDismissRequest = {
+                uploadRequested = false
+                viewModel.clearLiveSyncMessage()
+                viewModel.dismissEmailVerificationPrompt()
+            },
+            title = { Text("Upload to cloud") },
+            text = { Text(uploadDialogText) },
+            confirmButton = {
+                if (needsVerification) {
+                    TextButton(onClick = { viewModel.recheckEmailVerificationAndGoLive() }) {
+                        Text("I verified - Retry")
+                    }
+                } else {
+                    TextButton(
+                        onClick = {
+                            uploadRequested = false
+                            viewModel.clearLiveSyncMessage()
+                        }
+                    ) {
+                        Text("OK")
+                    }
+                }
+            },
+            dismissButton = {
+                if (needsVerification) {
+                    TextButton(onClick = { viewModel.resendVerificationEmail() }) {
+                        Text("Send verification email")
+                    }
+                }
+            }
+        )
+    }
 
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
@@ -140,6 +188,18 @@ fun ScorecardScreen(
                     if (!snap.isMatchCompleted && onResumeScoring != null) {
                         IconButton(onClick = { onResumeScoring(snap.matchId) }) {
                             Icon(Icons.Default.PlayArrow, contentDescription = "Resume live scoring")
+                        }
+                    }
+                    if (snap.isMatchCompleted && liveShareCode == null) {
+                        IconButton(
+                            onClick = {
+                                uploadRequested = true
+                                viewModel.startOrResumeLiveBroadcast()
+                            },
+                            enabled = !isSyncingLive,
+                            modifier = Modifier.testTag("upload_match_cloud_button")
+                        ) {
+                            Icon(Icons.Default.CloudUpload, contentDescription = "Upload match to cloud")
                         }
                     }
                     IconButton(
