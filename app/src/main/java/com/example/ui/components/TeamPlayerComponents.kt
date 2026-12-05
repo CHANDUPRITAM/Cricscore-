@@ -171,7 +171,7 @@ fun TeamFormDialog(
                     value = name,
                     onValueChange = { name = it },
                     label = { Text("Team Name") },
-                    placeholder = { Text("e.g. Royal Strikers") },
+                    placeholder = { Text("e.g. RCB") },
                     singleLine = true,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -264,7 +264,7 @@ fun PlayerFormDialog(
                     value = playerName,
                     onValueChange = { playerName = it },
                     label = { Text("Player Name") },
-                    placeholder = { Text("e.g. Rohit Sharma") },
+                    placeholder = { Text("e.g. Virat Kohli") },
                     singleLine = true,
                     modifier = Modifier
                         .fillMaxWidth()
