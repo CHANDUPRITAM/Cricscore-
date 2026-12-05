@@ -16,7 +16,7 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(na
 
 data class DefaultMatchPreferences(
     val themeMode: ThemeMode = ThemeMode.LIGHT,
-    val defaultOvers: Int = 10,
+    val defaultOvers: Int = 6,
     val defaultPlayers: Int = 11,
     val defaultWideReball: Boolean = true,
     val defaultWideRuns: Int = 1,
@@ -44,7 +44,7 @@ class PreferencesManager(private val context: Context) {
         val themeStr = prefs[Keys.THEME_MODE] ?: ThemeMode.LIGHT.name
         DefaultMatchPreferences(
             themeMode = runCatching { ThemeMode.valueOf(themeStr) }.getOrDefault(ThemeMode.LIGHT),
-            defaultOvers = prefs[Keys.DEFAULT_OVERS] ?: 10,
+            defaultOvers = prefs[Keys.DEFAULT_OVERS] ?: 6,
             defaultPlayers = prefs[Keys.DEFAULT_PLAYERS] ?: 11,
             defaultWideReball = prefs[Keys.DEFAULT_WIDE_REBALL] ?: true,
             defaultWideRuns = prefs[Keys.DEFAULT_WIDE_RUNS] ?: 1,
