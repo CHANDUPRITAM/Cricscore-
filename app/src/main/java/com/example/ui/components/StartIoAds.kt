@@ -38,9 +38,9 @@ object StartIoAdManager {
     private const val TAG = "StartIoAdManager"
     const val STARTAPP_APP_ID = "210732074"
 
-    // true = Start.io TEST ads (always show, but earn nothing).
-    // false = real ads (earn money, but only appear once Start.io approves the app). Never tap your own real ads.
-    private const val USE_TEST_ADS = true
+    // false = REAL ads (earn money, e.g. Rapido). Never tap your own real ads.
+    // true = Start.io TEST ads ("Test campaign"; always show, earn nothing).
+    private const val USE_TEST_ADS = false
     private const val RELOAD_BACKOFF_MS = 30_000L
 
     @Volatile
@@ -239,12 +239,20 @@ fun StartIoBannerAd(
                             }
                             runCatching {
                                 StartIoAdManager.ensureInitialized(ctx)
+                                var bannerRetries = 0
                                 val banner = Banner(
                                     ctx,
                                     object : BannerListener {
-                                        override fun onReceiveAd(view: View) = Unit
+                                        override fun onReceiveAd(view: View) {
+                                            bannerRetries = 0
+                                        }
                                         override fun onFailedToReceiveAd(view: View?) {
                                             Log.d("StartIoBannerAd", "Banner load deferred/failed")
+                                            // Real ads can be slow to fill: try again a few times.
+                                            if (bannerRetries < 6) {
+                                                bannerRetries += 1
+                                                view?.postDelayed({ (view as? Banner)?.loadAd() }, 20000L)
+                                            }
                                         }
                                         override fun onImpression(view: View) = Unit
                                         override fun onClick(view: View) = Unit
