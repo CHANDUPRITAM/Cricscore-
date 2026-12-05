@@ -67,6 +67,17 @@ object StartIoAdManager {
     @Volatile
     private var lastLoadFailureAtMs = 0L
 
+    /** Removes the long URL/query part (it contains device identifiers) and keeps the reason readable. */
+    private fun shortReason(raw: String?): String {
+        val text = raw
+            ?.replace("https://req.startappservice.com/1.5/", "")
+            ?.replace(Regex("\\?\\S*"), "?...")
+            ?.trim()
+            .orEmpty()
+        if (text.isEmpty()) return "no fill"
+        return if (text.length > 120) "..." + text.takeLast(120) else text
+    }
+
     private fun debugToast(context: Context, message: String) {
         if (!SHOW_AD_DEBUG_TOASTS) return
         Handler(Looper.getMainLooper()).post {
@@ -132,6 +143,7 @@ object StartIoAdManager {
 
         isPreloading = true
         runCatching {
+            var triedFullPage = false
             adInstance.loadAd(
                 StartAppAd.AdMode.AUTOMATIC,
                 object : AdEventListener {
@@ -142,10 +154,23 @@ object StartIoAdManager {
                     }
 
                     override fun onFailedToReceiveAd(ad: Ad?) {
+                        val reason = shortReason(ad?.errorMessage)
+                        Log.w(TAG, "Full-screen ad unavailable ($reason)")
+                        if (!triedFullPage) {
+                            // Automatic mode found nothing: try a plain full-page ad once.
+                            triedFullPage = true
+                            var started = true
+                            runCatching {
+                                adInstance.loadAd(StartAppAd.AdMode.FULLPAGE, this)
+                            }.onFailure { started = false }
+                            if (started) {
+                                debugToast(appContext, "automatic mode failed: $reason. Trying full-page ad...")
+                                return
+                            }
+                        }
                         isPreloading = false
                         lastLoadFailureAtMs = SystemClock.elapsedRealtime()
-                        Log.w(TAG, "Innings ad unavailable (${ad?.errorMessage ?: "no fill"})")
-                        debugToast(appContext, "full-screen ad failed: ${ad?.errorMessage ?: "no fill"}")
+                        debugToast(appContext, "full-screen ad failed: $reason")
                     }
                 }
             )
