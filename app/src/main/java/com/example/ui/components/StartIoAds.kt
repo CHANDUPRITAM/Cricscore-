@@ -1,6 +1,8 @@
 package com.example.ui.components
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import android.view.Gravity
@@ -42,6 +44,8 @@ object StartIoAdManager {
     // true = Start.io TEST ads ("Test campaign"; always show, earn nothing).
     private const val USE_TEST_ADS = false
     private const val RELOAD_BACKOFF_MS = 30_000L
+    private const val MAX_WAIT_FOR_AD_MS = 2_500L
+    private const val POLL_INTERVAL_MS = 150L
 
     @Volatile
     private var isInitialized = false
@@ -136,6 +140,11 @@ object StartIoAdManager {
         }
     }
 
+    /**
+     * Shows a full-screen ad, then calls [onProceed].
+     * If no ad is ready yet, it asks for one and waits up to ~2.5 seconds for it to arrive
+     * (instead of silently skipping it). If there is still no ad, [onProceed] runs without one.
+     */
     fun showInningsAdAndPreload(
         context: Context,
         onProceed: () -> Unit
@@ -154,44 +163,71 @@ object StartIoAdManager {
             }
         }
 
-        val adToShow = preloadedInningsAd
-        val isReady = adToShow != null && runCatching { adToShow.isReady }.getOrDefault(false)
-        if (!isReady || adToShow == null) {
+        fun readyAdOrNull(): StartAppAd? {
+            val ad = preloadedInningsAd ?: return null
+            return if (runCatching { ad.isReady }.getOrDefault(false)) ad else null
+        }
+
+        fun showReadyAd(adToShow: StartAppAd) {
+            // Clear current reference and immediately pre-load the next ad
+            preloadedInningsAd = null
+            isPreloading = false
+            lastLoadFailureAtMs = 0L
             preloadInningsAd(appContext, force = true)
-            finishOnce()
+
+            val didShow = runCatching {
+                adToShow.showAd(
+                    object : AdDisplayListener {
+                        override fun adHidden(ad: Ad) {
+                            preloadInningsAd(appContext, force = true)
+                            finishOnce()
+                        }
+
+                        override fun adDisplayed(ad: Ad) = Unit
+
+                        override fun adClicked(ad: Ad) = Unit
+
+                        override fun adNotDisplayed(ad: Ad) {
+                            preloadInningsAd(appContext, force = true)
+                            finishOnce()
+                        }
+                    }
+                )
+            }.getOrDefault(false)
+
+            if (!didShow) {
+                preloadInningsAd(appContext, force = true)
+                finishOnce()
+            }
+        }
+
+        val readyNow = readyAdOrNull()
+        if (readyNow != null) {
+            showReadyAd(readyNow)
             return
         }
 
-        // Clear current reference and immediately pre-load the next innings ad
-        preloadedInningsAd = null
-        isPreloading = false
-        lastLoadFailureAtMs = 0L
+        // No ad ready yet: request one and wait a short time for it.
+        val startedAt = SystemClock.elapsedRealtime()
         preloadInningsAd(appContext, force = true)
+        val handler = Handler(Looper.getMainLooper())
 
-        val didShow = runCatching {
-            adToShow.showAd(
-                object : AdDisplayListener {
-                    override fun adHidden(ad: Ad) {
-                        preloadInningsAd(appContext, force = true)
-                        finishOnce()
-                    }
-
-                    override fun adDisplayed(ad: Ad) = Unit
-
-                    override fun adClicked(ad: Ad) = Unit
-
-                    override fun adNotDisplayed(ad: Ad) {
-                        preloadInningsAd(appContext, force = true)
-                        finishOnce()
-                    }
-                }
-            )
-        }.getOrDefault(false)
-
-        if (!didShow) {
-            preloadInningsAd(appContext, force = true)
-            finishOnce()
+        fun waitForAd() {
+            if (proceeded) return
+            val ad = readyAdOrNull()
+            if (ad != null) {
+                showReadyAd(ad)
+                return
+            }
+            val waitedMs = SystemClock.elapsedRealtime() - startedAt
+            val loadFailed = !isPreloading && lastLoadFailureAtMs >= startedAt
+            if (loadFailed || waitedMs >= MAX_WAIT_FOR_AD_MS) {
+                finishOnce()
+                return
+            }
+            handler.postDelayed({ waitForAd() }, POLL_INTERVAL_MS)
         }
+        waitForAd()
     }
 }
 
