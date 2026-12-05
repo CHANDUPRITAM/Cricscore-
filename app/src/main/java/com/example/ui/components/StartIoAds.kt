@@ -8,6 +8,7 @@ import android.util.Log
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.Toast
 import android.widget.FrameLayout
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -45,6 +46,10 @@ object StartIoAdManager {
     private const val USE_TEST_ADS = false
     private const val RELOAD_BACKOFF_MS = 30_000L
     private const val MAX_WAIT_FOR_AD_MS = 2_500L
+
+    // true = shows small on-screen messages about full-screen ad loading (for finding problems).
+    // Set to false once ads work.
+    private const val SHOW_AD_DEBUG_TOASTS = true
     private const val POLL_INTERVAL_MS = 150L
 
     @Volatile
@@ -61,6 +66,15 @@ object StartIoAdManager {
 
     @Volatile
     private var lastLoadFailureAtMs = 0L
+
+    private fun debugToast(context: Context, message: String) {
+        if (!SHOW_AD_DEBUG_TOASTS) return
+        Handler(Looper.getMainLooper()).post {
+            runCatching {
+                Toast.makeText(context, "[ads v4] $message", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
 
     private fun ensureWebViewCacheDirs(context: Context) {
         runCatching {
@@ -124,12 +138,14 @@ object StartIoAdManager {
                     override fun onReceiveAd(ad: Ad) {
                         isPreloading = false
                         lastLoadFailureAtMs = 0L
+                        debugToast(appContext, "full-screen ad loaded")
                     }
 
                     override fun onFailedToReceiveAd(ad: Ad?) {
                         isPreloading = false
                         lastLoadFailureAtMs = SystemClock.elapsedRealtime()
                         Log.w(TAG, "Innings ad unavailable (${ad?.errorMessage ?: "no fill"})")
+                        debugToast(appContext, "full-screen ad failed: ${ad?.errorMessage ?: "no fill"}")
                     }
                 }
             )
@@ -188,6 +204,7 @@ object StartIoAdManager {
                         override fun adClicked(ad: Ad) = Unit
 
                         override fun adNotDisplayed(ad: Ad) {
+                            debugToast(appContext, "full-screen ad could not be displayed")
                             preloadInningsAd(appContext, force = true)
                             finishOnce()
                         }
@@ -196,6 +213,7 @@ object StartIoAdManager {
             }.getOrDefault(false)
 
             if (!didShow) {
+                debugToast(appContext, "showAd() returned false")
                 preloadInningsAd(appContext, force = true)
                 finishOnce()
             }
