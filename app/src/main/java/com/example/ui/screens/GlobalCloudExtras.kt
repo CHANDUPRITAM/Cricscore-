@@ -139,6 +139,42 @@ private class PlayerAcc(val name: String) {
     val statList = mutableListOf<PlayerCareerStats>()
 }
 
+private fun gceCreatedSeconds(item: GlobalMatchItem): Long {
+    return item.doc.createdAt?.seconds ?: item.doc.updatedAt?.seconds ?: Long.MAX_VALUE
+}
+
+/**
+ * The same local match can be published to the cloud more than once (new share code each time).
+ * Copies with identical admin, match id, teams and scores are shown only once (the oldest one).
+ */
+private fun gceDedupeCopies(list: List<GlobalMatchItem>): List<GlobalMatchItem> {
+    val kept = linkedMapOf<String, GlobalMatchItem>()
+    val result = ArrayList<GlobalMatchItem>()
+    for (item in list) {
+        val d = item.doc
+        if (d.adminId.isBlank()) {
+            result.add(item)
+            continue
+        }
+        val signature = listOf(
+            d.adminId,
+            d.localMatchId.toString(),
+            d.hostTeam,
+            d.visitorTeam,
+            d.innings1Summary,
+            d.innings2Summary,
+            d.resultSummary,
+            d.chaseSummary
+        ).joinToString("|")
+        val current = kept[signature]
+        if (current == null || gceCreatedSeconds(item) < gceCreatedSeconds(current)) {
+            kept[signature] = item
+        }
+    }
+    result.addAll(kept.values)
+    return result
+}
+
 private fun gceOversToBalls(overs: String): Int {
     val parts = overs.trim().split(".")
     val whole = parts.getOrNull(0)?.trim()?.toIntOrNull() ?: 0
@@ -261,11 +297,14 @@ suspend fun loadGlobalCloudData(context: Context): GlobalCloudData {
             seen[doc.shareCode] = GlobalMatchItem(key, doc.shareCode, isMain, doc)
         }
     }
-    val items = seen.values.toList()
+    val allDocs = seen.values.toList()
+    val items = gceDedupeCopies(allDocs)
+    val hiddenCopies = allDocs.size - items.size
     val statusCounts = items.groupingBy { it.doc.matchStatus.uppercase().ifBlank { "UNKNOWN" } }.eachCount()
     GlobalCloudStats.line = "Cloud matches read: ${items.size} (new DB $mainRead, old DB $legacyRead)" +
         " • " + statusCounts.entries.joinToString(", ") { "${it.key} ${it.value}" } +
-        (if (skippedTotal > 0) " • skipped $skippedTotal" else "") + limitedNote
+        (if (skippedTotal > 0) " • skipped $skippedTotal" else "") +
+        (if (hiddenCopies > 0) " • duplicate copies hidden $hiddenCopies" else "") + limitedNote
     return withContext(Dispatchers.Default) { buildGlobalData(items) }
 }
 
